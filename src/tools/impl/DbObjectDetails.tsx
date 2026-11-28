@@ -6,10 +6,10 @@ import { CopyButton } from "@/components/CopyButton";
 import { cn } from "@/lib/utils";
 import type { DbEngine, DbObject, QueryResult } from "@/tools/lib/dbTypes";
 import { columnsQuery, pkQuery, normalizeColumns, buildCreateTable, type ColumnMeta } from "@/tools/lib/dbSchema";
-import { qualify, pageQuery, countQuery, definitionQuery, indexQuery } from "@/tools/lib/dbBrowse";
+import { qualify, pageQuery, countQuery, definitionQuery, indexQuery, foreignKeyQuery } from "@/tools/lib/dbBrowse";
 
 type RunSql = (sql: string, maxRows?: number) => Promise<QueryResult>;
-type Tab = "columns" | "data" | "indexes" | "definition";
+type Tab = "columns" | "data" | "indexes" | "relationships" | "definition";
 
 const PAGE_SIZE = 50;
 
@@ -26,7 +26,7 @@ export function DbObjectDetails({ obj, engine, runSql, onClose, onSelect }: {
     ? ["definition"]
     : obj.kind === "view"
       ? ["columns", "data", "definition"]
-      : ["columns", "data", "indexes"];
+      : ["columns", "data", "indexes", "relationships"];
 
   const [tab, setTab] = useState<Tab>(tabs[0]);
   const [error, setError] = useState("");
@@ -34,6 +34,7 @@ export function DbObjectDetails({ obj, engine, runSql, onClose, onSelect }: {
 
   const [cols, setCols] = useState<ColumnMeta[] | null>(null);
   const [idx, setIdx] = useState<QueryResult | null>(null);
+  const [rels, setRels] = useState<QueryResult | null>(null);
   const [def, setDef] = useState<string | null>(null);
   const [data, setData] = useState<QueryResult | null>(null);
   const [page, setPage] = useState(0);
@@ -62,6 +63,12 @@ export function DbObjectDetails({ obj, engine, runSql, onClose, onSelect }: {
     setIdx(await runSql(sql, 500));
   }, [engine, obj.schema, obj.name, runSql]);
 
+  const loadRelationships = useCallback(async () => {
+    const sql = foreignKeyQuery(engine, obj.schema, obj.name);
+    if (!sql) { setRels({ columns: [], rows: [], rowCount: 0, elapsedMs: 0, truncated: false }); return; }
+    setRels(await runSql(sql, 500));
+  }, [engine, obj.schema, obj.name, runSql]);
+
   const loadDefinition = useCallback(async () => {
     const sql = definitionQuery(engine, obj.kind as "view" | "procedure" | "function", obj.schema, obj.name);
     if (!sql) { setDef("-- definition not available for this engine"); return; }
@@ -86,6 +93,7 @@ export function DbObjectDetails({ obj, engine, runSql, onClose, onSelect }: {
         if (tab === "columns" && cols === null) await loadColumns();
         else if (tab === "data" && data === null) await loadData(0);
         else if (tab === "indexes" && idx === null) await loadIndexes();
+        else if (tab === "relationships" && rels === null) await loadRelationships();
         else if (tab === "definition" && def === null) await loadDefinition();
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
@@ -158,6 +166,10 @@ export function DbObjectDetails({ obj, engine, runSql, onClose, onSelect }: {
 
         {tab === "indexes" && idx && (
           idx.rows.length === 0 ? <p className="text-sm text-muted-foreground">No indexes.</p> : <Grid result={idx} />
+        )}
+
+        {tab === "relationships" && rels && (
+          rels.rows.length === 0 ? <p className="text-sm text-muted-foreground">No foreign-key relationships.</p> : <Grid result={rels} />
         )}
 
         {tab === "definition" && def !== null && (

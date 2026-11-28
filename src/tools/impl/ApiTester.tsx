@@ -1,15 +1,40 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Send, Save, X, Plus, FolderPlus, Ban, AlertTriangle, ChevronRight, Terminal, Upload, Download, Check, PlayCircle } from "lucide-react";
+import {
+  Send,
+  Save,
+  X,
+  Plus,
+  FolderPlus,
+  Ban,
+  AlertTriangle,
+  ChevronRight,
+  ChevronDown,
+  Terminal,
+  Upload,
+  Download,
+  Check,
+  PlayCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Trash2,
+  Pencil,
+  Files,
+  FolderKanban,
+  History,
+  PlugZap,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/CopyButton";
 import { AddToDebug } from "@/components/AddToDebug";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { KeyValueEditor } from "@/components/KeyValueEditor";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { useApiStore } from "@/stores/useApiStore";
+import { useAppStore } from "@/stores/useAppStore";
 import {
   HTTP_METHODS,
   emptyRequest,
@@ -85,6 +110,8 @@ export function ApiTester() {
   const [fetchingToken, setFetchingToken] = useState(false);
   const [runResult, setRunResult] = useState<RunResult | null>(null);
   const [running, setRunning] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const openTool = useAppStore((s) => s.openTool);
   const abortRef = useRef<AbortController | null>(null);
   const collectionFileRef = useRef<HTMLInputElement>(null);
   /** Session-only OAuth tokens, keyed by client + scope. */
@@ -220,12 +247,17 @@ export function ApiTester() {
   const importCollection = (text: string) => {
     try {
       const collection = importPostmanCollection(text);
+      const collectionId = store.addCollection(collection.name || "Imported Collection");
       let count = 0;
       for (const folder of collection.folders) {
-        const folderId = folder.name ? store.addFolder(folder.name) : null;
+        const folderId = folder.name ? store.addFolder(folder.name, collectionId) : null;
         for (const r of folder.requests) {
           store.saveRequest(r);
-          store.assignRequestToFolder(r.id, folderId);
+          if (folderId) {
+            store.assignRequestToFolder(r.id, folderId);
+          } else {
+            store.assignRequestToCollection(r.id, collectionId);
+          }
           count++;
         }
       }
@@ -233,7 +265,7 @@ export function ApiTester() {
         const envId = store.addEnvironment(`${collection.name} vars`, false);
         store.updateEnvironment({ id: envId, name: `${collection.name} vars`, isProduction: false, variables: collection.variables });
       }
-      toast.success(`Imported ${count} request${count === 1 ? "" : "s"} from "${collection.name}"`);
+      toast.success(`Imported ${count} request${count === 1 ? "" : "s"} into "${collection.name}"`);
       if (collection.skipped.length > 0) {
         toast.error(`Not imported: ${collection.skipped.slice(0, 3).join(", ")}`);
       }
@@ -333,7 +365,6 @@ export function ApiTester() {
     const toSave = { ...req, name };
     setReq(toSave);
     store.saveRequest(toSave);
-    store.assignRequestToFolder(toSave.id, null);
     toast.success(`Saved "${name}"`);
   };
 
@@ -354,16 +385,33 @@ export function ApiTester() {
 
   return (
     <div className="flex h-full">
-      <CollectionsPanel currentId={req.id} onNew={newRequest} onLoad={loadRequest} />
+      {sidebarOpen && (
+        <CollectionsPanel
+          currentId={req.id}
+          onCollapse={() => setSidebarOpen(false)}
+          onNew={newRequest}
+          onLoad={loadRequest}
+          onLoadHistory={(h) => {
+            setReq({ ...emptyRequest(uid()), method: h.method as HttpMethod, url: h.url, name: h.url });
+            setResponse(null);
+            setError("");
+          }}
+        />
+      )}
 
       <div
         className="flex min-w-0 flex-1 flex-col"
         onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !loading) { e.preventDefault(); send(); } }}
       >
         {/* Header */}
-        <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
+          {!sidebarOpen && (
+            <Button size="icon" variant="ghost" className="size-8" title="Show collections" onClick={() => setSidebarOpen(true)}>
+              <PanelLeftOpen className="size-4" />
+            </Button>
+          )}
           <Input
-            className="h-8 w-48 font-medium"
+            className="h-8 w-44 font-medium"
             value={req.name}
             onChange={(e) => patch({ name: e.target.value })}
             placeholder="Request name"
@@ -386,10 +434,13 @@ export function ApiTester() {
             }}
           />
           <Button size="sm" variant="outline" onClick={() => collectionFileRef.current?.click()} title="Import a Postman collection (v2.1)">
-            <Upload /> Postman
+            <Upload /> Import
           </Button>
           <Button size="sm" variant="ghost" onClick={exportCollection} title="Export saved requests as a Postman collection">
-            <Download />
+            <Download /> Export
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => openTool("websocket-tester")} title="Switch to WebSocket Tester">
+            <PlugZap className="size-3.5" /> WS
           </Button>
           {running ? (
             <Button size="sm" variant="destructive" onClick={() => { cancelRun.current = true; }}>
@@ -946,51 +997,438 @@ function EnvSelector() {
   );
 }
 
-function CollectionsPanel({ currentId, onNew, onLoad }: { currentId: string; onNew: () => void; onLoad: (r: ApiRequest) => void }) {
-  const { requests, folders, addFolder, deleteRequest } = useApiStore();
+function CollectionsPanel({
+  currentId,
+  onCollapse,
+  onNew,
+  onLoad,
+  onLoadHistory,
+}: {
+  currentId: string;
+  onCollapse: () => void;
+  onNew: () => void;
+  onLoad: (r: ApiRequest) => void;
+  onLoadHistory: (h: { method: string; url: string }) => void;
+}) {
+  const {
+    collections,
+    requests,
+    folders,
+    history,
+    addCollection,
+    renameCollection,
+    deleteCollection,
+    addFolder,
+    renameFolder,
+    deleteFolder,
+    duplicateRequest,
+    deleteRequest,
+    assignRequestToFolder,
+    assignRequestToCollection,
+    clearHistory,
+  } = useApiStore();
+
+  const [sideTab, setSideTab] = useState<"collections" | "history">("collections");
+  const [openCol, setOpenCol] = useState<Record<string, boolean>>({});
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
+  const [renaming, setRenaming] = useState<{ kind: "col" | "folder"; id: string; text: string } | null>(null);
+  const [confirmDel, setConfirmDel] = useState<{ kind: "col" | "folder"; id: string; name: string; count: number } | null>(null);
+
   const all = Object.values(requests);
-  const foldered = new Set(folders.flatMap((f) => f.requestIds));
-  const unfiled = all.filter((r) => !foldered.has(r.id));
+  const folderedIds = new Set(folders.flatMap((f) => f.requestIds));
+  const collectedIds = new Set(collections.flatMap((c) => c.requestIds));
+  const rootFolders = folders.filter((f) => !f.collectionId || !collections.some((c) => c.id === f.collectionId));
+  const unfiled = all.filter((r) => !folderedIds.has(r.id) && !collectedIds.has(r.id));
+
+  const moveOptions = [
+    { value: "none", label: "Unfiled" },
+    ...collections.map((c) => ({ value: `col:${c.id}`, label: `Collection: ${c.name}` })),
+    ...folders.map((f) => ({ value: `folder:${f.id}`, label: `Folder: ${f.name}` })),
+  ];
+
+  const currentLocationOf = (reqId: string): string => {
+    const f = folders.find((x) => x.requestIds.includes(reqId));
+    if (f) return `folder:${f.id}`;
+    const c = collections.find((x) => x.requestIds.includes(reqId));
+    if (c) return `col:${c.id}`;
+    return "none";
+  };
+
+  const moveRequest = (reqId: string, target: string) => {
+    if (target.startsWith("folder:")) {
+      assignRequestToFolder(reqId, target.slice("folder:".length));
+    } else if (target.startsWith("col:")) {
+      assignRequestToCollection(reqId, target.slice("col:".length));
+    } else {
+      assignRequestToFolder(reqId, null);
+      assignRequestToCollection(reqId, null);
+    }
+    toast.success("Moved request");
+  };
+
+  const countCollectionRequests = (colId: string): number => {
+    const col = collections.find((c) => c.id === colId);
+    if (!col) return 0;
+    const fSet = new Set(col.folderIds);
+    const ids = new Set(col.requestIds);
+    for (const f of folders) {
+      if (fSet.has(f.id) || f.collectionId === colId) {
+        for (const r of f.requestIds) ids.add(r);
+      }
+    }
+    return ids.size;
+  };
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-card/30">
+    <aside className="flex w-72 shrink-0 flex-col border-r border-border bg-card/30">
       <div className="flex items-center gap-1 border-b border-border p-2">
-        <span className="px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Collections</span>
-        <div className="ml-auto flex gap-1">
-          <Button variant="ghost" size="icon" className="h-7 w-7" title="New folder" onClick={() => addFolder("New Folder")}><FolderPlus className="size-4" /></Button>
-          <Button variant="ghost" size="icon" className="h-7 w-7" title="New request" onClick={onNew}><Plus className="size-4" /></Button>
+        <div className="flex rounded-md border border-border p-0.5 text-[11px]">
+          <button
+            onClick={() => setSideTab("collections")}
+            className={cn("flex items-center gap-1 rounded px-2 py-0.5", sideTab === "collections" ? "bg-primary/15 text-primary font-medium" : "text-muted-foreground")}
+          >
+            <FolderKanban className="size-3" /> Collections
+          </button>
+          <button
+            onClick={() => setSideTab("history")}
+            className={cn("flex items-center gap-1 rounded px-2 py-0.5", sideTab === "history" ? "bg-primary/15 text-primary font-medium" : "text-muted-foreground")}
+          >
+            <History className="size-3" /> History ({history.length})
+          </button>
         </div>
+        <Button variant="ghost" size="icon" className="ml-auto h-7 w-7" title="Collapse sidebar" onClick={onCollapse}>
+          <PanelLeftClose className="size-3.5" />
+        </Button>
       </div>
-      <div className="flex-1 overflow-auto p-1.5">
-        {folders.map((f) => (
-          <div key={f.id} className="mb-1">
-            <div className="flex items-center gap-1 px-1 py-1 text-xs font-medium text-muted-foreground">
-              <ChevronRight className="size-3" /> {f.name}
-            </div>
-            {f.requestIds.map((rid) => requests[rid] && (
-              <RequestRow key={rid} r={requests[rid]} active={rid === currentId} onLoad={onLoad} onDelete={deleteRequest} />
-            ))}
+
+      {sideTab === "collections" ? (
+        <>
+          <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
+            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" onClick={() => { const id = addCollection("New Collection"); setOpenCol((o) => ({ ...o, [id]: true })); }}>
+              <Plus className="size-3" /> Collection
+            </Button>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => addFolder("New Folder")} title="New folder">
+              <FolderPlus className="size-3.5" /> Folder
+            </Button>
+            <Button variant="ghost" size="icon" className="ml-auto h-7 w-7" title="New request" onClick={onNew}>
+              <Plus className="size-4" />
+            </Button>
           </div>
-        ))}
-        {unfiled.map((r) => (
-          <RequestRow key={r.id} r={r} active={r.id === currentId} onLoad={onLoad} onDelete={deleteRequest} />
-        ))}
-        {all.length === 0 && <p className="p-2 text-xs text-muted-foreground">No saved requests yet. Build one and press Save.</p>}
-      </div>
+
+          <div className="flex-1 overflow-auto p-1.5 space-y-1">
+            {collections.map((c) => {
+              const isOpen = openCol[c.id] !== false;
+              const colFolders = folders.filter((f) => f.collectionId === c.id || c.folderIds.includes(f.id));
+              return (
+                <div key={c.id} className="rounded-md border border-border/60 bg-background/40 p-1">
+                  <div className="group flex items-center gap-1 px-1 py-1 text-xs font-semibold">
+                    <button onClick={() => setOpenCol((o) => ({ ...o, [c.id]: !isOpen }))} className="text-muted-foreground">
+                      {isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                    </button>
+                    {renaming?.kind === "col" && renaming.id === c.id ? (
+                      <form
+                        className="flex flex-1 items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          renameCollection(c.id, renaming.text);
+                          setRenaming(null);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          value={renaming.text}
+                          onChange={(e) => setRenaming({ ...renaming, text: e.target.value })}
+                          className="h-5 min-w-0 flex-1 rounded border border-input bg-background px-1 text-xs font-normal"
+                        />
+                        <button type="submit" className="text-success"><Check className="size-3" /></button>
+                        <button type="button" onClick={() => setRenaming(null)}><X className="size-3" /></button>
+                      </form>
+                    ) : (
+                      <>
+                        <span className="min-w-0 flex-1 truncate">{c.name}</span>
+                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                          <button title="Add folder to collection" onClick={() => addFolder("New Folder", c.id)} className="rounded p-0.5 hover:bg-secondary">
+                            <FolderPlus className="size-3" />
+                          </button>
+                          <button title="Rename collection" onClick={() => setRenaming({ kind: "col", id: c.id, text: c.name })} className="rounded p-0.5 hover:bg-secondary">
+                            <Pencil className="size-3" />
+                          </button>
+                          <button title="Delete collection" onClick={() => setConfirmDel({ kind: "col", id: c.id, name: c.name, count: countCollectionRequests(c.id) })} className="rounded p-0.5 hover:bg-secondary hover:text-destructive">
+                            <Trash2 className="size-3" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  {isOpen && (
+                    <div className="pl-2 space-y-0.5">
+                      {colFolders.map((f) => (
+                        <FolderNode
+                          key={f.id}
+                          folder={f}
+                          requests={requests}
+                          currentId={currentId}
+                          open={openFolders[f.id] !== false}
+                          onToggle={() => setOpenFolders((o) => ({ ...o, [f.id]: openFolders[f.id] === false }))}
+                          renaming={renaming}
+                          setRenaming={setRenaming}
+                          onRename={(name) => renameFolder(f.id, name)}
+                          onDelete={() => setConfirmDel({ kind: "folder", id: f.id, name: f.name, count: f.requestIds.length })}
+                          onLoad={onLoad}
+                          onDuplicate={(id) => { duplicateRequest(id); toast.success("Duplicated request"); }}
+                          onDeleteRequest={deleteRequest}
+                          moveOptions={moveOptions}
+                          currentLocationOf={currentLocationOf}
+                          onMove={moveRequest}
+                        />
+                      ))}
+                      {c.requestIds.map((rid) => requests[rid] && (
+                        <RequestRow
+                          key={rid}
+                          r={requests[rid]}
+                          active={rid === currentId}
+                          onLoad={onLoad}
+                          onDuplicate={(id) => { duplicateRequest(id); toast.success("Duplicated request"); }}
+                          onDelete={deleteRequest}
+                          moveOptions={moveOptions}
+                          locationValue={currentLocationOf(rid)}
+                          onMove={(target) => moveRequest(rid, target)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {rootFolders.map((f) => (
+              <FolderNode
+                key={f.id}
+                folder={f}
+                requests={requests}
+                currentId={currentId}
+                open={openFolders[f.id] !== false}
+                onToggle={() => setOpenFolders((o) => ({ ...o, [f.id]: openFolders[f.id] === false }))}
+                renaming={renaming}
+                setRenaming={setRenaming}
+                onRename={(name) => renameFolder(f.id, name)}
+                onDelete={() => setConfirmDel({ kind: "folder", id: f.id, name: f.name, count: f.requestIds.length })}
+                onLoad={onLoad}
+                onDuplicate={(id) => { duplicateRequest(id); toast.success("Duplicated request"); }}
+                onDeleteRequest={deleteRequest}
+                moveOptions={moveOptions}
+                currentLocationOf={currentLocationOf}
+                onMove={moveRequest}
+              />
+            ))}
+
+            {unfiled.map((r) => (
+              <RequestRow
+                key={r.id}
+                r={r}
+                active={r.id === currentId}
+                onLoad={onLoad}
+                onDuplicate={(id) => { duplicateRequest(id); toast.success("Duplicated request"); }}
+                onDelete={deleteRequest}
+                moveOptions={moveOptions}
+                locationValue={currentLocationOf(r.id)}
+                onMove={(target) => moveRequest(r.id, target)}
+              />
+            ))}
+
+            {all.length === 0 && collections.length === 0 && folders.length === 0 && (
+              <p className="p-2 text-xs text-muted-foreground">No saved requests yet. Build one and press Save, or create a Collection.</p>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-1 flex-col min-h-0">
+          {history.length > 0 && (
+            <div className="flex justify-end border-b border-border px-2 py-1">
+              <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px] text-muted-foreground" onClick={clearHistory}>
+                Clear history
+              </Button>
+            </div>
+          )}
+          <div className="flex-1 overflow-auto p-1.5 space-y-1">
+            {history.map((h) => (
+              <button
+                key={h.id}
+                onClick={() => onLoadHistory(h)}
+                className="flex w-full flex-col gap-0.5 rounded-md border border-border/50 px-2 py-1.5 text-left text-xs hover:bg-secondary/60"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className={cn("font-bold text-[10px]", METHOD_COLOR[h.method])}>{h.method}</span>
+                  <Badge variant={h.status >= 200 && h.status < 400 ? "success" : "destructive"} className="text-[9px] px-1 py-0">{h.status}</Badge>
+                  <span className="ml-auto text-[10px] text-muted-foreground">{h.timeMs} ms</span>
+                </div>
+                <span className="truncate font-mono text-[11px] text-muted-foreground">{h.url}</span>
+              </button>
+            ))}
+            {history.length === 0 && <p className="p-2 text-xs text-muted-foreground">Sent requests will appear here.</p>}
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={!!confirmDel}
+        title={confirmDel?.kind === "col" ? "Delete collection?" : "Delete folder?"}
+        description={
+          confirmDel
+            ? `Delete ${confirmDel.kind === "col" ? "collection" : "folder"} "${confirmDel.name}"? This will permanently remove ${confirmDel.count} associated request(s) and their configuration.`
+            : ""
+        }
+        confirmLabel={confirmDel?.kind === "col" ? "Delete collection" : "Delete folder"}
+        onConfirm={() => {
+          if (confirmDel) {
+            if (confirmDel.kind === "col") deleteCollection(confirmDel.id);
+            else deleteFolder(confirmDel.id);
+            toast.success(`Deleted "${confirmDel.name}"`);
+          }
+          setConfirmDel(null);
+        }}
+        onCancel={() => setConfirmDel(null)}
+      />
     </aside>
   );
 }
 
-function RequestRow({ r, active, onLoad, onDelete }: { r: ApiRequest; active: boolean; onLoad: (r: ApiRequest) => void; onDelete: (id: string) => void }) {
+function FolderNode({
+  folder,
+  requests,
+  currentId,
+  open,
+  onToggle,
+  renaming,
+  setRenaming,
+  onRename,
+  onDelete,
+  onLoad,
+  onDuplicate,
+  onDeleteRequest,
+  moveOptions,
+  currentLocationOf,
+  onMove,
+}: {
+  folder: { id: string; name: string; requestIds: string[] };
+  requests: Record<string, ApiRequest>;
+  currentId: string;
+  open: boolean;
+  onToggle: () => void;
+  renaming: { kind: "col" | "folder"; id: string; text: string } | null;
+  setRenaming: (v: { kind: "col" | "folder"; id: string; text: string } | null) => void;
+  onRename: (name: string) => void;
+  onDelete: () => void;
+  onLoad: (r: ApiRequest) => void;
+  onDuplicate: (id: string) => void;
+  onDeleteRequest: (id: string) => void;
+  moveOptions: { value: string; label: string }[];
+  currentLocationOf: (id: string) => string;
+  onMove: (id: string, target: string) => void;
+}) {
   return (
-    <div className={cn("group flex items-center gap-2 rounded-md px-2 py-1.5 text-sm", active ? "bg-primary/15" : "hover:bg-secondary")}>
-      <button className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => onLoad(r)}>
+    <div className="mb-0.5">
+      <div className="group flex items-center gap-1 rounded px-1 py-1 text-xs font-medium text-muted-foreground hover:bg-secondary/40">
+        <button onClick={onToggle}>
+          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        </button>
+        {renaming?.kind === "folder" && renaming.id === folder.id ? (
+          <form
+            className="flex flex-1 items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onRename(renaming.text);
+              setRenaming(null);
+            }}
+          >
+            <input
+              autoFocus
+              value={renaming.text}
+              onChange={(e) => setRenaming({ ...renaming, text: e.target.value })}
+              className="h-5 min-w-0 flex-1 rounded border border-input bg-background px-1 text-xs font-normal text-foreground"
+            />
+            <button type="submit" className="text-success"><Check className="size-3" /></button>
+            <button type="button" onClick={() => setRenaming(null)}><X className="size-3" /></button>
+          </form>
+        ) : (
+          <>
+            <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+            <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
+              <button title="Rename folder" onClick={() => setRenaming({ kind: "folder", id: folder.id, text: folder.name })} className="rounded p-0.5 hover:bg-secondary">
+                <Pencil className="size-3" />
+              </button>
+              <button title="Delete folder" onClick={onDelete} className="rounded p-0.5 hover:bg-secondary hover:text-destructive">
+                <Trash2 className="size-3" />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      {open && (
+        <div className="pl-3 space-y-0.5">
+          {folder.requestIds.map((rid) => requests[rid] && (
+            <RequestRow
+              key={rid}
+              r={requests[rid]}
+              active={rid === currentId}
+              onLoad={onLoad}
+              onDuplicate={onDuplicate}
+              onDelete={onDeleteRequest}
+              moveOptions={moveOptions}
+              locationValue={currentLocationOf(rid)}
+              onMove={(target) => onMove(rid, target)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RequestRow({
+  r,
+  active,
+  onLoad,
+  onDuplicate,
+  onDelete,
+  moveOptions,
+  locationValue,
+  onMove,
+}: {
+  r: ApiRequest;
+  active: boolean;
+  onLoad: (r: ApiRequest) => void;
+  onDuplicate: (id: string) => void;
+  onDelete: (id: string) => void;
+  moveOptions: { value: string; label: string }[];
+  locationValue: string;
+  onMove: (target: string) => void;
+}) {
+  return (
+    <div className={cn("group flex items-center gap-1.5 rounded-md px-2 py-1 text-xs", active ? "bg-primary/15" : "hover:bg-secondary")}>
+      <button className="flex min-w-0 flex-1 items-center gap-1.5 text-left" onClick={() => onLoad(r)}>
         <span className={cn("shrink-0 text-[10px] font-bold", METHOD_COLOR[r.method])}>{r.method}</span>
         <span className="truncate">{r.name}</span>
       </button>
-      <button className="opacity-0 group-hover:opacity-100" onClick={() => onDelete(r.id)} title="Delete">
-        <X className="size-3.5 text-muted-foreground hover:text-destructive" />
-      </button>
+      <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
+        {moveOptions.length > 1 && (
+          <select
+            aria-label="Move request"
+            title="Move to folder or collection"
+            value={locationValue}
+            onChange={(e) => onMove(e.target.value)}
+            className="h-5 max-w-[74px] rounded border border-border bg-background px-1 text-[10px] text-muted-foreground"
+          >
+            {moveOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        )}
+        <button onClick={() => onDuplicate(r.id)} title="Duplicate request" className="rounded p-0.5 text-muted-foreground hover:text-foreground">
+          <Files className="size-3" />
+        </button>
+        <button onClick={() => onDelete(r.id)} title="Delete request" className="rounded p-0.5 text-muted-foreground hover:text-destructive">
+          <X className="size-3.5" />
+        </button>
+      </div>
     </div>
   );
 }

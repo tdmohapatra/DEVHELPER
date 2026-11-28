@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Sidebar } from "@/components/layout/Sidebar";
+import { StatusBar } from "@/components/layout/StatusBar";
 import { Header } from "@/components/layout/Header";
 import { CommandPalette } from "@/components/CommandPalette";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -136,6 +137,7 @@ export default function App() {
           </Suspense>
         </main>
         <LogDock />
+        <StatusBar />
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <Toaster />

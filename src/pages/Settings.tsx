@@ -1,11 +1,12 @@
-import { useState, type ReactNode } from "react";
-import { Moon, Sun, Trash2, Bot, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Moon, Sun, Trash2, Bot, Volume2, VolumeX, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { AboutModal } from "@/components/AboutModal";
 import { useAppStore } from "@/stores/useAppStore";
-import { useAiStore } from "@/stores/useAiStore";
+import { useAiStore, type AiProvider } from "@/stores/useAiStore";
 import { useSoundStore, playSound } from "@/lib/sound";
 import { isTauri } from "@/lib/platform";
 import { aiChat } from "@/lib/ai";
@@ -17,6 +18,11 @@ export function Settings() {
   const ai = useAiStore();
   const sound = useSoundStore();
   const [testing, setTesting] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+
+  useEffect(() => {
+    ai.hydrateVaultKeys();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const testAi = async () => {
     setTesting(true);
@@ -37,12 +43,29 @@ export function Settings() {
       <Card className="mb-4">
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Bot className="size-4" /> AI (optional)</CardTitle>
-          <CardDescription>DevHelper works fully without AI. Configure a provider to enable AI tools. Keys are stored locally.</CardDescription>
+          <CardDescription>
+            DevHelper works fully without AI. Configure a provider to enable AI tools.
+            {isTauri() ? " API keys are encrypted at rest with Windows DPAPI." : " API keys stay in session memory in browser mode."}
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="flex gap-2">
-            <Button size="sm" variant={ai.provider === "ollama" ? "default" : "outline"} onClick={() => ai.set({ provider: "ollama" })}>Ollama (local)</Button>
-            <Button size="sm" variant={ai.provider === "openai" ? "default" : "outline"} onClick={() => ai.set({ provider: "openai" })}>OpenAI-compatible</Button>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ["ollama", "Ollama (local)"],
+                ["groq", "Groq (ultra-fast)"],
+                ["deepseek", "DeepSeek"],
+                ["openai", "OpenAI / Compatible"],
+                ["anthropic", "Anthropic Claude"],
+                ["gemini", "Google Gemini"],
+                ["openrouter", "OpenRouter"],
+                ["mistral", "Mistral AI"],
+              ] as [AiProvider, string][]
+            ).map(([id, label]) => (
+              <Button key={id} size="sm" variant={ai.provider === id ? "default" : "outline"} onClick={() => ai.set({ provider: id })}>
+                {label}
+              </Button>
+            ))}
           </div>
           {ai.provider === "ollama" ? (
             <div className="grid grid-cols-2 gap-2">
@@ -51,15 +74,38 @@ export function Settings() {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2">
-              <Labeled label="Base URL"><Input value={ai.openaiBaseUrl} onChange={(e) => ai.set({ openaiBaseUrl: e.target.value })} /></Labeled>
-              <Labeled label="Model"><Input value={ai.openaiModel} onChange={(e) => ai.set({ openaiModel: e.target.value })} /></Labeled>
-              <Labeled label="API Key" full><Input type="password" placeholder="sk-…" value={ai.openaiKey} onChange={(e) => ai.set({ openaiKey: e.target.value })} /></Labeled>
+              {ai.provider === "openai" && (
+                <Labeled label="Base URL"><Input value={ai.openaiBaseUrl} onChange={(e) => ai.set({ openaiBaseUrl: e.target.value })} /></Labeled>
+              )}
+              <Labeled label="Model" full={ai.provider !== "openai"}>
+                <Input
+                  value={ai.activeModel()}
+                  onChange={(e) => {
+                    const m = e.target.value;
+                    if (ai.provider === "openai") ai.set({ openaiModel: m });
+                    else if (ai.provider === "anthropic") ai.set({ anthropicModel: m });
+                    else if (ai.provider === "gemini") ai.set({ geminiModel: m });
+                    else if (ai.provider === "groq") ai.set({ groqModel: m });
+                    else if (ai.provider === "deepseek") ai.set({ deepseekModel: m });
+                    else if (ai.provider === "openrouter") ai.set({ openrouterModel: m });
+                    else if (ai.provider === "mistral") ai.set({ mistralModel: m });
+                  }}
+                />
+              </Labeled>
+              <Labeled label="API Key" full>
+                <Input
+                  type="password"
+                  placeholder="Paste API key…"
+                  value={ai.activeKey()}
+                  onChange={(e) => ai.setApiKey(ai.provider as Exclude<AiProvider, "ollama">, e.target.value)}
+                />
+              </Labeled>
             </div>
           )}
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={testAi} disabled={testing || !ai.isConfigured()}>{testing ? "Testing…" : "Test connection"}</Button>
             <Badge variant={ai.isConfigured() ? "success" : "secondary"}>{ai.isConfigured() ? "configured" : "not configured"}</Badge>
-            {ai.provider === "openai" && <span className="text-xs text-muted-foreground">⚠ OpenAI sends data to an external server.</span>}
+            {ai.provider !== "ollama" && <span className="text-xs text-muted-foreground">⚠ Cloud providers send prompt data to an external API.</span>}
           </div>
         </CardContent>
       </Card>
@@ -116,16 +162,32 @@ export function Settings() {
 
       <Card>
         <CardHeader>
-          <CardTitle>About</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-1 text-sm text-muted-foreground">
-          <div className="flex items-center gap-2">
-            <span>DevHelper 0.1.0</span>
-            <Badge variant={isTauri() ? "success" : "secondary"}>{isTauri() ? "Desktop app" : "Browser dev mode"}</Badge>
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle>About TDM-DEV-HELPER</CardTitle>
+              <CardDescription>Advanced AI-Powered Full-Stack Developer Engineering Workstation</CardDescription>
+            </div>
+            <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAboutOpen(true)}>
+              <Info className="size-3.5" /> View Developer Info
+            </Button>
           </div>
-          <p>Local-first developer toolbox. No data leaves your machine unless you enable AI.</p>
+        </CardHeader>
+        <CardContent className="space-y-2 text-sm text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-foreground">TDM-DEV-HELPER 0.1.0</span>
+            <Badge variant={isTauri() ? "success" : "secondary"}>{isTauri() ? "Windows Desktop App" : "Browser Dev Mode"}</Badge>
+            <Badge variant="outline">Lead Architect: TARAKANTA DASMOHAPATRA</Badge>
+          </div>
+          <p className="text-xs">
+            Creator &amp; Architect: <span className="font-semibold text-foreground">TARAKANTA DASMOHAPATRA</span> &bull; Contact: <a href="mailto:tmohapatra111@gmail.com" className="text-primary hover:underline">tmohapatra111@gmail.com</a>
+          </p>
+          <p className="text-xs">
+            Local-first zero-raw-PHI architecture. No data leaves your machine unless you configure remote AI providers.
+          </p>
         </CardContent>
       </Card>
+
+      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </div>
   );
 }

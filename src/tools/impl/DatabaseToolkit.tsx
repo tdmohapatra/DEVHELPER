@@ -23,6 +23,11 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  PanelLeftClose,
+  PanelLeftOpen,
+  EyeOff,
+  Lock,
 } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
@@ -31,6 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/CopyButton";
 import { AddToDebug } from "@/components/AddToDebug";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { NativeNotice } from "@/components/NativeNotice";
 import { Tips } from "@/components/Tips";
 import { toast } from "@/components/ui/toast";
@@ -162,6 +168,10 @@ export function DatabaseToolkit() {
   const duplicate = useDbStore((s) => s.duplicate);
   const setPassword = useDbStore((s) => s.setPassword);
   const passwords = useDbStore((s) => s.passwords);
+  const vaultedIds = useDbStore((s) => s.vaultedIds);
+  const persistVaultPassword = useDbStore((s) => s.persistVaultPassword);
+  const deleteVaultPassword = useDbStore((s) => s.deleteVaultPassword);
+  const hydrateVaultPasswords = useDbStore((s) => s.hydrateVaultPasswords);
   const credentials = useDbStore((s) => s.credentials);
   const rememberCredential = useDbStore((s) => s.rememberCredential);
   const applyCredential = useDbStore((s) => s.applyCredential);
@@ -171,6 +181,10 @@ export function DatabaseToolkit() {
   const clearHistory = useDbStore((s) => s.clearHistory);
   const importConnections = useDbStore((s) => s.importConnections);
   const importFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void hydrateVaultPasswords();
+  }, [hydrateVaultPasswords]);
 
   function exportConnections() {
     if (connections.length === 0) { toast.error("No connections to export"); return; }
@@ -207,6 +221,11 @@ export function DatabaseToolkit() {
   const connHistory = active ? history.filter((h) => h.connId === active.id) : [];
 
   const [editing, setEditing] = useState<DbConnection | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [explorerOpen, setExplorerOpen] = useState(true);
+  const [openKinds, setOpenKinds] = useState<Record<string, boolean>>({ table: true, view: true, procedure: true, function: false });
+  const [editorHeight, setEditorHeight] = useState(260);
+  const [confirmDeleteConn, setConfirmDeleteConn] = useState<DbConnection | null>(null);
   const [tab, setTab] = useState<Tab>("query");
   const [objects, setObjects] = useState<DbObject[]>([]);
   const [objFilter, setObjFilter] = useState("");
@@ -626,6 +645,12 @@ export function DatabaseToolkit() {
 
   const filteredObjects = objects.filter((o) => o.name.toLowerCase().includes(objFilter.toLowerCase()));
 
+  const groupedObjects = useMemo(() => {
+    const groups: Record<DbObject["kind"], DbObject[]> = { table: [], view: [], procedure: [], function: [] };
+    for (const o of filteredObjects) groups[o.kind].push(o);
+    return groups;
+  }, [filteredObjects]);
+
   const lastPage = lastPageIndex(total, pageSize);
   // With no total, a full page is the only evidence that more rows may exist.
   const atLastPage = lastPage !== null ? page >= lastPage : (result?.rows.length ?? 0) < pageSize;
@@ -633,149 +658,180 @@ export function DatabaseToolkit() {
   return (
     <ToolShell
       toolId="database-toolkit"
-      title="Database Toolkit"
-      description="Connect to PostgreSQL or SQLite, explore objects, run queries with safe-mode, export results and generate code."
+      title="Database Studio"
+      description="Full-width SQL Studio for PostgreSQL, MySQL, SQL Server & SQLite with DPAPI-encrypted credentials."
       requiresNative
+      fullBleed
       actions={
-        <Button size="sm" variant="outline" onClick={() => setEditing(blankConnection())}>
-          <Plus /> New connection
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? "Collapse connections" : "Expand connections"}
+          >
+            {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
+            <span className="hidden sm:inline">{sidebarOpen ? "Hide Connections" : "Connections"}</span>
+          </Button>
+          {active && tab === "query" && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setExplorerOpen((v) => !v);
+                if (!explorerOpen && objects.length === 0) void loadObjects();
+              }}
+            >
+              <Table2 className="size-3.5" />
+              <span className="hidden sm:inline">{explorerOpen ? "Hide Schema" : "Schema Tree"}</span>
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => setEditing(blankConnection())}>
+            <Plus /> New connection
+          </Button>
+        </div>
       }
     >
-      {!isTauri() && <NativeNotice what="Database connections" />}
-
-      <div className="grid grid-cols-[260px_1fr] gap-4">
-        {/* Connections rail */}
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Connections</div>
-            <div className="flex items-center gap-0.5">
-              <input ref={importFileRef} type="file" accept=".json,application/json" className="hidden" onChange={onImportFile} />
-              <button title="Export connections" aria-label="Export connections" className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" onClick={exportConnections}><Download className="size-3.5" /></button>
-              <button title="Import connections" aria-label="Import connections" className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" onClick={() => importFileRef.current?.click()}><Upload className="size-3.5" /></button>
-              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!isTauri() || detecting} onClick={detectLocal}>
-                <RefreshCw className={cn("size-3.5", detecting && "animate-spin")} /> Detect
-              </Button>
-            </div>
-          </div>
-
-          {envDbRefs.length > 0 && (
-            <select
-              value=""
-              onChange={(e) => {
-                const ref = envDbRefs.find((r) => r.id === e.target.value);
-                if (ref) setEditing({ ...dbConnectionFromEnvRef(ref, activeEnv!.name), id: "" });
-              }}
-              className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
-              title="Prefill a connection from the active environment"
-            >
-              <option value="">From environment ({activeEnv?.name})…</option>
-              {envDbRefs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-            </select>
-          )}
-
-          {detected && (
-            <div className="rounded-md border border-border bg-secondary/30 p-2">
-              <div className="mb-1 text-[11px] font-medium text-muted-foreground">Local servers</div>
-              <div className="flex flex-col gap-1">
-                {detected.map((d) => {
-                  const label = d.label ?? DB_ENGINES.find((e) => e.id === d.engine)?.label ?? d.engine;
-                  const found = d.open || d.running;
-                  return (
-                    <div key={`${d.engine}:${d.instance ?? ""}:${d.port}`} className="flex items-center gap-1.5 text-[11px]">
-                      <span className={cn("size-2 rounded-full", d.open ? "bg-success" : d.running ? "bg-warning" : "bg-muted-foreground/40")} />
-                      <span className="truncate">{label}</span>
-                      <span className="text-muted-foreground">:{d.port}</span>
-                      <span className="ml-auto text-muted-foreground">
-                        {d.tcpEnabled === false
-                          ? "TCP/IP off"
-                          : d.open
-                            ? "port open"
-                            : d.running
-                              ? "process up"
-                              : "not found"}
-                      </span>
-                      {found && d.engine !== "oracle" && (
-                        <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => createFromDetected(d)}>Use</Button>
-                      )}
-                    </div>
-                  );
-                })}
-                <p className="mt-1 text-[10px] text-muted-foreground">Green = port reachable · amber = process running but port closed (check TCP/IP + firewall).</p>
-                {detected.some((d) => d.tcpEnabled === false) && (
-                  <div className="mt-1 flex flex-col gap-1">
-                    <p className="text-[10px] text-destructive">
-                      SQL Server is running with TCP/IP switched off. SSMS still works over Shared Memory, but no TCP
-                      driver — including this one — can connect until it is enabled.
-                    </p>
-                    <Tips
-                      error="10061"
-                      domain="mssql"
-                      context={(() => {
-                        const off = detected.find((d) => d.tcpEnabled === false);
-                        return {
-                          internalName: off?.internalName,
-                          serviceName: serviceNameFor(off?.instance),
-                          host: "localhost",
-                        };
-                      })()}
-                    />
-                  </div>
-                )}
+      <div className="flex h-full min-h-0 overflow-hidden">
+        {/* Collapsible Connections Sidebar */}
+        {sidebarOpen && (
+          <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-y-auto border-r border-border bg-card/30 p-3">
+            {!isTauri() && <NativeNotice what="Database connections" />}
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Connections</div>
+              <div className="flex items-center gap-0.5">
+                <input ref={importFileRef} type="file" accept=".json,application/json" className="hidden" onChange={onImportFile} />
+                <button title="Export connections" aria-label="Export connections" className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" onClick={exportConnections}><Download className="size-3.5" /></button>
+                <button title="Import connections" aria-label="Import connections" className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" onClick={() => importFileRef.current?.click()}><Upload className="size-3.5" /></button>
+                <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!isTauri() || detecting} onClick={detectLocal}>
+                  <RefreshCw className={cn("size-3.5", detecting && "animate-spin")} /> Detect
+                </Button>
               </div>
             </div>
-          )}
 
-          {connections.length === 0 && <p className="text-sm text-muted-foreground">No connections yet.</p>}
-          {connections.map((c) => {
-            const eng = DB_ENGINES.find((e) => e.id === c.engine);
-            return (
-              <button
-                key={c.id}
-                onClick={() => setActive(c.id)}
-                className={cn(
-                  "group rounded-md border px-3 py-2 text-left transition-colors",
-                  c.id === activeId ? "border-primary/50 bg-primary/10" : "border-border hover:bg-secondary",
-                )}
+            {envDbRefs.length > 0 && (
+              <select
+                value=""
+                onChange={(e) => {
+                  const ref = envDbRefs.find((r) => r.id === e.target.value);
+                  if (ref) setEditing({ ...dbConnectionFromEnvRef(ref, activeEnv!.name), id: "" });
+                }}
+                className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
+                title="Prefill a connection from the active environment"
               >
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      "size-2 shrink-0 rounded-full",
-                      status[c.id]?.state === "ok" ? "bg-success" : status[c.id]?.state === "fail" ? "bg-destructive" : "bg-muted-foreground/40",
-                    )}
-                    title={status[c.id]?.state === "ok" ? "Connected" : status[c.id]?.state === "fail" ? status[c.id]?.error ?? "Failed" : "Not tested"}
-                  />
-                  <DbIcon className="size-4 shrink-0 text-indigo-500" />
-                  <span className="truncate text-sm font-medium">{c.name}</span>
-                  {c.isProduction && <Badge variant="destructive" className="ml-auto shrink-0">PROD</Badge>}
-                </div>
-                <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                  {eng?.label} · {connTarget(c)}
-                </div>
-                <div className="mt-1.5 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                  <IconBtn title="Edit" onClick={(e) => { e.stopPropagation(); setEditing(c); }}><Code2 className="size-3.5" /></IconBtn>
-                  <IconBtn title="Duplicate" onClick={(e) => { e.stopPropagation(); const id = duplicate(c.id); if (id) toast.success("Duplicated"); }}><Files className="size-3.5" /></IconBtn>
-                  <IconBtn title="Delete" onClick={(e) => { e.stopPropagation(); remove(c.id); }}><Trash2 className="size-3.5 text-destructive" /></IconBtn>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                <option value="">From environment ({activeEnv?.name})…</option>
+                {envDbRefs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+            )}
 
-        {/* Main panel */}
-        <div className="min-w-0">
+            {detected && (
+              <div className="rounded-md border border-border bg-secondary/30 p-2">
+                <div className="mb-1 text-[11px] font-medium text-muted-foreground">Local servers</div>
+                <div className="flex flex-col gap-1">
+                  {detected.map((d) => {
+                    const label = d.label ?? DB_ENGINES.find((e) => e.id === d.engine)?.label ?? d.engine;
+                    const found = d.open || d.running;
+                    return (
+                      <div key={`${d.engine}:${d.instance ?? ""}:${d.port}`} className="flex items-center gap-1.5 text-[11px]">
+                        <span className={cn("size-2 rounded-full", d.open ? "bg-success" : d.running ? "bg-warning" : "bg-muted-foreground/40")} />
+                        <span className="truncate">{label}</span>
+                        <span className="text-muted-foreground">:{d.port}</span>
+                        <span className="ml-auto text-muted-foreground">
+                          {d.tcpEnabled === false ? "TCP/IP off" : d.open ? "port open" : d.running ? "process up" : "not found"}
+                        </span>
+                        {found && d.engine !== "oracle" && (
+                          <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => createFromDetected(d)}>Use</Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <p className="mt-1 text-[10px] text-muted-foreground">Green = port reachable · amber = process running but port closed.</p>
+                  {detected.some((d) => d.tcpEnabled === false) && (
+                    <div className="mt-1 flex flex-col gap-1">
+                      <p className="text-[10px] text-destructive">
+                        SQL Server is running with TCP/IP switched off. Enable TCP/IP to connect.
+                      </p>
+                      <Tips
+                        error="10061"
+                        domain="mssql"
+                        context={(() => {
+                          const off = detected.find((d) => d.tcpEnabled === false);
+                          return {
+                            internalName: off?.internalName,
+                            serviceName: serviceNameFor(off?.instance),
+                            host: "localhost",
+                          };
+                        })()}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {connections.length === 0 && <p className="text-xs text-muted-foreground">No connections yet.</p>}
+            {connections.map((c) => {
+              const eng = DB_ENGINES.find((e) => e.id === c.engine);
+              const isVaulted = vaultedIds.includes(c.id);
+              return (
+                <button
+                  key={c.id}
+                  onClick={() => setActive(c.id)}
+                  className={cn(
+                    "group rounded-md border px-3 py-2 text-left transition-colors",
+                    c.id === activeId ? "border-primary/50 bg-primary/10" : "border-border hover:bg-secondary",
+                  )}
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        "size-2 shrink-0 rounded-full",
+                        status[c.id]?.state === "ok" ? "bg-success" : status[c.id]?.state === "fail" ? "bg-destructive" : "bg-muted-foreground/40",
+                      )}
+                      title={status[c.id]?.state === "ok" ? "Connected" : status[c.id]?.state === "fail" ? status[c.id]?.error ?? "Failed" : "Not tested"}
+                    />
+                    <DbIcon className="size-4 shrink-0 text-indigo-500" />
+                    <span className="truncate text-sm font-medium">{c.name}</span>
+                    {isVaulted && <span title="Credential encrypted via Windows DPAPI"><Lock className="size-3 shrink-0 text-success" /></span>}
+                    {c.isProduction && <Badge variant="destructive" className="ml-auto shrink-0">PROD</Badge>}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                    {eng?.label} · {connTarget(c)}
+                  </div>
+                  <div className="mt-1.5 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                    <IconBtn title="Edit" onClick={(e) => { e.stopPropagation(); setEditing(c); }}><Code2 className="size-3.5" /></IconBtn>
+                    <IconBtn title="Duplicate" onClick={(e) => { e.stopPropagation(); const id = duplicate(c.id); if (id) toast.success("Duplicated"); }}><Files className="size-3.5" /></IconBtn>
+                    <IconBtn title="Delete" onClick={(e) => { e.stopPropagation(); setConfirmDeleteConn(c); }}><Trash2 className="size-3.5 text-destructive" /></IconBtn>
+                  </div>
+                </button>
+              );
+            })}
+          </aside>
+        )}
+
+        {/* Main Studio Workspace */}
+        <div className="min-w-0 flex-1 overflow-y-auto p-4">
           {editing ? (
             <ConnectionForm
               initial={editing}
+              isVaulted={!!editing.id && vaultedIds.includes(editing.id)}
+              existingPassword={editing.id ? passwords[editing.id] : undefined}
+              onForgetVault={async (connId) => {
+                await deleteVaultPassword(connId);
+                toast.success("Stored credential removed");
+              }}
               onCancel={() => setEditing(null)}
-              onSave={(conn, password) => {
+              onSave={async (conn, password, persistSecret) => {
                 const id = upsert(conn);
-                // A password pasted inside a connection string stays session-only.
-                if (password) setPassword(id, password);
+                if (password) {
+                  setPassword(id, password);
+                  if (persistSecret) {
+                    await persistVaultPassword(id, password);
+                  }
+                }
                 setActive(id);
                 setEditing(null);
-                toast.success("Connection saved");
+                toast.success(password && persistSecret && isTauri() ? "Connection saved (credential encrypted via DPAPI)" : "Connection saved");
               }}
             />
           ) : !active ? (
@@ -783,16 +839,19 @@ export function DatabaseToolkit() {
               Select or create a connection to begin.
             </div>
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="flex h-full min-h-0 flex-col gap-3">
               {/* Active connection header */}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-medium">{active.name}</span>
                 <Badge variant="secondary">{DB_ENGINES.find((e) => e.id === active.engine)?.label}</Badge>
                 <StatusBadge status={activeStatus} />
                 {active.safeMode && <Badge variant="warning" className="gap-1"><ShieldAlert className="size-3" /> Safe mode</Badge>}
+                {vaultedIds.includes(active.id) && (
+                  <Badge variant="success" className="gap-1"><Lock className="size-3" /> DPAPI Secured</Badge>
+                )}
                 {!engineReady(active.engine) && <Badge variant="warning">Not supported yet</Badge>}
                 {reused && passwords[active.id] && (
-                  <Badge variant="secondary" className="gap-1" title={`Verified ${new Date(reused.verifiedAt).toLocaleTimeString()} — held in memory only`}>
+                  <Badge variant="secondary" className="gap-1" title={`Verified ${new Date(reused.verifiedAt).toLocaleTimeString()}`}>
                     <KeyRound className="size-3" /> {credentialLabel(reused)}
                     <button
                       className="ml-1 text-muted-foreground hover:text-destructive"
@@ -800,7 +859,7 @@ export function DatabaseToolkit() {
                       aria-label="Forget this password"
                       onClick={() => {
                         forgetCredential(reused.key);
-                        setPassword(active.id, "");
+                        void deleteVaultPassword(active.id);
                         log.info("db:credentials", `Forgot the password for ${reused.key}`);
                       }}
                     >
@@ -826,8 +885,7 @@ export function DatabaseToolkit() {
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/40 bg-primary/5 p-2 text-xs">
                   <KeyRound className="size-3.5 shrink-0" />
                   <span>
-                    This connection is a pasted string, which is never written to disk — it would be gone next start.
-                    Save its server, database and login as fields to keep it.
+                    This connection is a pasted string, which is never written to disk. Save its server, database and login as fields to keep it.
                   </span>
                   <div className="ml-auto flex gap-1">
                     <Button size="sm" onClick={() => convertRaw(active)}>Save connection</Button>
@@ -924,32 +982,45 @@ export function DatabaseToolkit() {
               {tab === "explorer" ? (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center gap-2">
-                    <Input value={objFilter} onChange={(e) => setObjFilter(e.target.value)} placeholder="Filter objects…" className="max-w-xs" />
+                    <Input value={objFilter} onChange={(e) => setObjFilter(e.target.value)} placeholder="Filter tables, views, procedures…" className="max-w-xs" />
                     <Button size="sm" variant="outline" disabled={!isTauri() || busy !== null || needsPassword} onClick={loadObjects}>
                       <RefreshCw className={cn(busy === "objects" && "animate-spin")} /> Refresh
                     </Button>
                     <span className="text-xs text-muted-foreground">{filteredObjects.length} objects</span>
                   </div>
-                  <div className="overflow-hidden rounded-md border border-border">
-                    {filteredObjects.length === 0 ? (
-                      <p className="p-3 text-sm text-muted-foreground">No objects loaded.</p>
-                    ) : (
-                      filteredObjects.map((o, i) => {
-                        const Icon = OBJECT_ICON[o.kind];
-                        return (
-                          <div key={`${o.schema}.${o.name}-${i}`} className={cn("flex items-center gap-2 px-3 py-1.5", i > 0 && "border-t border-border")}>
-                            <Icon className="size-4 text-muted-foreground" />
-                            <span className="text-sm">{o.schema ? `${o.schema}.` : ""}{o.name}</span>
-                            <Badge variant="outline" className="ml-1 text-[10px]">{o.kind}</Badge>
-                            <div className="ml-auto flex gap-1">
-                              <Button size="sm" variant="ghost" onClick={() => setDetails(o)}>Details</Button>
-                              {(o.kind === "table" || o.kind === "view") && (
-                                <Button size="sm" variant="ghost" onClick={() => selectFrom(o)}>SELECT</Button>
-                              )}
+                  <div className="space-y-2">
+                    {(["table", "view", "procedure", "function"] as const).map((kind) => {
+                      const items = groupedObjects[kind];
+                      if (items.length === 0) return null;
+                      const Icon = OBJECT_ICON[kind];
+                      const open = openKinds[kind] !== false;
+                      return (
+                        <div key={kind} className="overflow-hidden rounded-md border border-border">
+                          <button
+                            onClick={() => setOpenKinds((k) => ({ ...k, [kind]: !open }))}
+                            className="flex w-full items-center gap-2 bg-secondary/40 px-3 py-1.5 text-left text-xs font-semibold uppercase tracking-wide"
+                          >
+                            {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                            <Icon className="size-3.5 text-muted-foreground" />
+                            <span>{kind}s ({items.length})</span>
+                          </button>
+                          {open && items.map((o, i) => (
+                            <div key={`${o.schema}.${o.name}-${i}`} className="flex items-center gap-2 border-t border-border px-3 py-1.5 hover:bg-secondary/30">
+                              <Icon className="size-3.5 text-muted-foreground" />
+                              <span className="text-sm">{o.schema ? `${o.schema}.` : ""}{o.name}</span>
+                              <div className="ml-auto flex gap-1">
+                                <Button size="sm" variant="ghost" onClick={() => setDetails(o)}>Inspect</Button>
+                                {(o.kind === "table" || o.kind === "view") && (
+                                  <Button size="sm" variant="ghost" onClick={() => selectFrom(o)}>SELECT</Button>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })
+                          ))}
+                        </div>
+                      );
+                    })}
+                    {filteredObjects.length === 0 && (
+                      <p className="rounded-md border border-border p-3 text-sm text-muted-foreground">No objects loaded. Click Refresh.</p>
                     )}
                   </div>
 
@@ -969,121 +1040,212 @@ export function DatabaseToolkit() {
               ) : tab === "diff" ? (
                 <DbSchemaDiff />
               ) : (
-                <div className="flex flex-col gap-2">
-                  <CodeEditor
-                    value={sql}
-                    onChange={(v) => { setSql(v); setConfirmRisk(false); }}
-                    language={editorLanguage(active.engine)}
-                    markers={editorMarkers}
-                    completions={completions}
-                    onRun={() => { if (!busy && !needsPassword && engineReady(active.engine)) runQuery(); }}
-                    onFormat={formatQuery}
-                    height={220}
-                    placeholder="Write SQL… (Ctrl+Enter to run, Ctrl+Space for suggestions)"
-                    ariaLabel="SQL query editor"
-                  />
-
-                  {risk && (
-                    <div className={cn(
-                      "rounded-md border p-2 text-sm",
-                      risk === "destructive" ? "border-destructive/50 bg-destructive/10 text-destructive" : "border-warning/50 bg-warning/10",
-                    )}>
-                      <div className="flex items-center gap-1.5 font-medium">
-                        <TriangleAlert className="size-4" /> {findings.length} risky statement{findings.length === 1 ? "" : "s"} detected
+                <div className="grid min-h-0 flex-1 gap-3" style={{ gridTemplateColumns: explorerOpen ? "240px 1fr" : "1fr" }}>
+                  {/* Expandable/Collapsible Schema Explorer Tree alongside Query Editor */}
+                  {explorerOpen && (
+                    <div className="flex min-h-0 flex-col overflow-hidden rounded-md border border-border bg-card/30">
+                      <div className="flex items-center gap-1 border-b border-border p-2">
+                        <Input value={objFilter} onChange={(e) => setObjFilter(e.target.value)} placeholder="Filter schema…" className="h-7 text-xs" />
+                        <Button size="icon" variant="ghost" className="size-7 shrink-0" disabled={!isTauri() || busy !== null || needsPassword} onClick={loadObjects} title="Refresh objects">
+                          <RefreshCw className={cn("size-3.5", busy === "objects" && "animate-spin")} />
+                        </Button>
                       </div>
-                      <ul className="mt-1 list-disc pl-5 text-xs">
-                        {findings.slice(0, 4).map((f, i) => <li key={i}>{f.message}</li>)}
-                      </ul>
+                      <div className="flex-1 overflow-y-auto p-1.5 text-xs">
+                        {(["table", "view", "procedure", "function"] as const).map((kind) => {
+                          const items = groupedObjects[kind];
+                          if (items.length === 0) return null;
+                          const Icon = OBJECT_ICON[kind];
+                          const open = openKinds[kind] !== false;
+                          return (
+                            <div key={kind} className="mb-1">
+                              <button
+                                onClick={() => setOpenKinds((k) => ({ ...k, [kind]: !open }))}
+                                className="flex w-full items-center gap-1 rounded px-1.5 py-1 text-left font-semibold uppercase tracking-wide text-muted-foreground hover:bg-secondary/60"
+                              >
+                                {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+                                <span className="text-[10px]">{kind}s ({items.length})</span>
+                              </button>
+                              {open && items.map((o, i) => (
+                                <div key={`${o.schema}.${o.name}-${i}`} className="group flex items-center gap-1 rounded px-2 py-1 hover:bg-secondary/60">
+                                  <Icon className="size-3 shrink-0 text-muted-foreground" />
+                                  <button
+                                    onClick={() => { setDetails(o); setTab("explorer"); }}
+                                    className="min-w-0 flex-1 truncate text-left"
+                                    title={`Inspect ${o.schema ? `${o.schema}.` : ""}${o.name}`}
+                                  >
+                                    {o.schema ? `${o.schema}.` : ""}{o.name}
+                                  </button>
+                                  {(o.kind === "table" || o.kind === "view") && (
+                                    <button
+                                      onClick={() => selectFrom(o)}
+                                      className="hidden rounded px-1 text-[10px] text-primary hover:bg-primary/10 group-hover:inline"
+                                      title="Generate SELECT"
+                                    >
+                                      SQL
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })}
+                        {filteredObjects.length === 0 && (
+                          <p className="p-2 text-[11px] text-muted-foreground">
+                            {isTauri() ? "Click refresh to load tables, views & procedures." : "Connect in desktop mode to explore schema."}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant={confirmRisk ? "destructive" : "default"}
-                      disabled={!isTauri() || busy !== null || needsPassword || !engineReady(active.engine)}
-                      onClick={runQuery}
-                    >
-                      <Play /> {busy === "query" ? "Running…" : confirmRisk ? "Run anyway" : "Run"}
-                    </Button>
-                    {confirmRisk && <Button size="sm" variant="ghost" onClick={() => setConfirmRisk(false)}>Cancel</Button>}
-                    <Button size="sm" variant="outline" onClick={formatQuery} title="Format SQL (Ctrl+Shift+F)">
-                      <Wand2 /> Format
-                    </Button>
-                    <DbSnippetPicker engine={active.engine} onInsert={loadSnippet} />
-                    {previousSql !== null && (
+                  {/* Large SQL Editor + Results Grid */}
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>SQL Editor (Ctrl+Enter to run · Ctrl+Space for autocomplete)</span>
+                      <div className="flex items-center gap-1">
+                        <span>Height:</span>
+                        {([200, 260, 380] as const).map((h) => (
+                          <button
+                            key={h}
+                            onClick={() => setEditorHeight(h)}
+                            className={cn("rounded px-1.5 py-0.5", editorHeight === h ? "bg-primary/15 text-primary font-medium" : "hover:bg-secondary")}
+                          >
+                            {h === 200 ? "S" : h === 260 ? "M" : "L"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <CodeEditor
+                      value={sql}
+                      onChange={(v) => { setSql(v); setConfirmRisk(false); }}
+                      language={editorLanguage(active.engine)}
+                      markers={editorMarkers}
+                      completions={completions}
+                      onRun={() => { if (!busy && !needsPassword && engineReady(active.engine)) runQuery(); }}
+                      onFormat={formatQuery}
+                      height={editorHeight}
+                      placeholder="Write SQL… (Ctrl+Enter to run, Ctrl+Space for suggestions)"
+                      ariaLabel="SQL query editor"
+                    />
+
+                    {risk && (
+                      <div className={cn(
+                        "rounded-md border p-2 text-sm",
+                        risk === "destructive" ? "border-destructive/50 bg-destructive/10 text-destructive" : "border-warning/50 bg-warning/10",
+                      )}>
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <TriangleAlert className="size-4" /> {findings.length} risky statement{findings.length === 1 ? "" : "s"} detected
+                        </div>
+                        <ul className="mt-1 list-disc pl-5 text-xs">
+                          {findings.slice(0, 4).map((f, i) => <li key={i}>{f.message}</li>)}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         size="sm"
-                        variant="ghost"
-                        title="Put back the SQL the snippet replaced"
-                        onClick={() => { setSql(previousSql); setPreviousSql(null); }}
+                        variant={confirmRisk ? "destructive" : "default"}
+                        disabled={!isTauri() || busy !== null || needsPassword || !engineReady(active.engine)}
+                        onClick={runQuery}
                       >
-                        Restore previous
+                        <Play /> {busy === "query" ? "Running…" : confirmRisk ? "Run anyway" : "Run"}
                       </Button>
-                    )}
-                    {connHistory.length > 0 && (
-                      <select
-                        value=""
-                        onChange={(e) => { if (e.target.value) setSql(e.target.value); }}
-                        className="h-8 max-w-[240px] rounded-md border border-input bg-transparent px-2 text-xs"
-                        title="Query history for this connection"
-                      >
-                        <option value="">History ({connHistory.length})…</option>
-                        {connHistory.map((h) => (
-                          <option key={h.id} value={h.sql}>{h.ok ? "" : "✗ "}{firstLine(h.sql)}</option>
-                        ))}
-                      </select>
-                    )}
-                    {connHistory.length > 0 && (
-                      <Button size="sm" variant="ghost" title="Clear history" onClick={() => clearHistory(active.id)}><Trash2 /></Button>
-                    )}
-                    <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-                      Max rows
-                      <Input type="number" value={maxRows} min={1} max={5000} onChange={(e) => setMaxRows(Math.max(1, Math.min(5000, Number(e.target.value) || 1000)))} className="h-8 w-24" />
-                    </label>
-                  </div>
-
-                  {result && paged && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <Button size="sm" variant="outline" className="h-7" disabled={busy !== null || page === 0} onClick={() => goPage(page - 1)}>
-                        <ChevronLeft className="size-3.5" /> Prev
+                      {confirmRisk && <Button size="sm" variant="ghost" onClick={() => setConfirmRisk(false)}>Cancel</Button>}
+                      <Button size="sm" variant="outline" onClick={formatQuery} title="Format SQL (Ctrl+Shift+F)">
+                        <Wand2 /> Format
                       </Button>
-                      <Button size="sm" variant="outline" className="h-7" disabled={busy !== null || atLastPage} onClick={() => goPage(page + 1)}>
-                        Next <ChevronRight className="size-3.5" />
-                      </Button>
-                      <span>{pageLabel(page * pageSize, result.rows.length, total)}</span>
-                      {lastPage !== null && <span>· page {page + 1} of {lastPage + 1}</span>}
-                      <Button size="sm" variant="ghost" className="h-7" title="Reload this page" onClick={() => goPage(page)}>
-                        <RefreshCw className={cn("size-3.5", busy === "query" && "animate-spin")} />
-                      </Button>
-                      {(total === null || total > result.rows.length) && (
-                        <span className="text-[11px]">Copy and export cover this page only.</span>
+                      <DbSnippetPicker engine={active.engine} onInsert={loadSnippet} />
+                      {previousSql !== null && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Put back the SQL the snippet replaced"
+                          onClick={() => { setSql(previousSql); setPreviousSql(null); }}
+                        >
+                          Restore previous
+                        </Button>
                       )}
+                      {connHistory.length > 0 && (
+                        <select
+                          value=""
+                          onChange={(e) => { if (e.target.value) setSql(e.target.value); }}
+                          className="h-8 max-w-[240px] rounded-md border border-input bg-transparent px-2 text-xs"
+                          title="Query history for this connection"
+                        >
+                          <option value="">History ({connHistory.length})…</option>
+                          {connHistory.map((h) => (
+                            <option key={h.id} value={h.sql}>{h.ok ? "" : "✗ "}{firstLine(h.sql)}</option>
+                          ))}
+                        </select>
+                      )}
+                      {connHistory.length > 0 && (
+                        <Button size="sm" variant="ghost" title="Clear history" onClick={() => clearHistory(active.id)}><Trash2 /></Button>
+                      )}
+                      <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+                        Max rows
+                        <Input type="number" value={maxRows} min={1} max={5000} onChange={(e) => setMaxRows(Math.max(1, Math.min(5000, Number(e.target.value) || 1000)))} className="h-8 w-24" />
+                      </label>
                     </div>
-                  )}
 
-                  {result && (
-                    <ResultView
-                      key={resultKey}
-                      result={result}
-                      codeGen={codeGen}
-                      setCodeGen={setCodeGen}
-                      debugEvent={() => ({
-                        source: "database" as const,
-                        status: "ok" as const,
-                        title: `${active.engine} · ${firstLine(sql)} (${result.rowCount} rows)`,
-                        service: active.name,
-                        durationMs: result.elapsedMs,
-                        payload: JSON.stringify({ sql, rowCount: result.rowCount, columns: result.columns }),
-                      })}
-                    />
-                  )}
+                    {result && paged && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <Button size="sm" variant="outline" className="h-7" disabled={busy !== null || page === 0} onClick={() => goPage(page - 1)}>
+                          <ChevronLeft className="size-3.5" /> Prev
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7" disabled={busy !== null || atLastPage} onClick={() => goPage(page + 1)}>
+                          Next <ChevronRight className="size-3.5" />
+                        </Button>
+                        <span>{pageLabel(page * pageSize, result.rows.length, total)}</span>
+                        {lastPage !== null && <span>· page {page + 1} of {lastPage + 1}</span>}
+                        <Button size="sm" variant="ghost" className="h-7" title="Reload this page" onClick={() => goPage(page)}>
+                          <RefreshCw className={cn("size-3.5", busy === "query" && "animate-spin")} />
+                        </Button>
+                        {(total === null || total > result.rows.length) && (
+                          <span className="text-[11px]">Copy and export cover this page only.</span>
+                        )}
+                      </div>
+                    )}
+
+                    {result && (
+                      <ResultView
+                        key={resultKey}
+                        result={result}
+                        codeGen={codeGen}
+                        setCodeGen={setCodeGen}
+                        debugEvent={() => ({
+                          source: "database" as const,
+                          status: "ok" as const,
+                          title: `${active.engine} · ${firstLine(sql)} (${result.rowCount} rows)`,
+                          service: active.name,
+                          durationMs: result.elapsedMs,
+                          payload: JSON.stringify({ sql, rowCount: result.rowCount, columns: result.columns }),
+                        })}
+                      />
+                    )}
+                  </div>
                 </div>
               )}
             </div>
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={!!confirmDeleteConn}
+        title="Delete connection?"
+        description={`Delete "${confirmDeleteConn?.name}" and remove any encrypted credentials stored for it?`}
+        confirmLabel="Delete connection"
+        onConfirm={() => {
+          if (confirmDeleteConn) {
+            remove(confirmDeleteConn.id);
+            toast.success("Connection deleted");
+          }
+          setConfirmDeleteConn(null);
+        }}
+        onCancel={() => setConfirmDeleteConn(null)}
+      />
     </ToolShell>
   );
 }
@@ -1116,31 +1278,68 @@ function PasswordUnlock({ onSubmit }: { onSubmit: (pw: string) => void }) {
 
 function ConnectionForm({
   initial,
+  isVaulted,
+  existingPassword,
+  onForgetVault,
   onSave,
   onCancel,
 }: {
   initial: DbConnection;
-  onSave: (c: DbConnection, password?: string) => void;
+  isVaulted: boolean;
+  existingPassword?: string;
+  onForgetVault: (id: string) => Promise<void>;
+  onSave: (c: DbConnection, password?: string, persistSecret?: boolean) => Promise<void> | void;
   onCancel: () => void;
 }) {
   const [c, setC] = useState<DbConnection>(initial);
-  const [pastedPassword, setPastedPassword] = useState<string | undefined>();
+  const [pastedPassword, setPastedPassword] = useState<string | undefined>(existingPassword);
+  const [showPassword, setShowPassword] = useState(false);
+  const [persistSecret, setPersistSecret] = useState(isTauri());
+  const [testing, setTesting] = useState(false);
+  const [testBanner, setTestBanner] = useState<{ ok: boolean; msg: string } | null>(null);
   /** What a connection-string conversion changed or dropped. */
   const [convertNotes, setConvertNotes] = useState<string[]>([]);
   const patch = (p: Partial<DbConnection>) => setC((cur) => ({ ...cur, ...p }));
   const isFile = c.engine === "sqlite";
 
-  // A password already proven for this server account covers this connection too, so the
-  // form says so instead of demanding it again.
   const credentials = useDbStore((s) => s.credentials);
   const knownCredential = findCredential(credentials, c);
 
+  const testFormConn = async () => {
+    if (!isTauri()) return;
+    const problems = connectionProblems(c);
+    if (problems.length > 0) {
+      setTestBanner({ ok: false, msg: problems.join(" ") });
+      return;
+    }
+    setTesting(true);
+    setTestBanner(null);
+    try {
+      const pw = pastedPassword ?? knownCredential?.password ?? "";
+      const version = await invokeNative<string>("db_test", { engine: c.engine, connStr: buildConnString(c, pw) });
+      setTestBanner({ ok: true, msg: `Connected — ${version.slice(0, 80)}` });
+    } catch (e) {
+      const raw = (e as Error).message;
+      const hint = c.engine === "mssql" ? explainMssqlError(raw) : null;
+      setTestBanner({ ok: false, msg: hint ? `${raw}\n${hint}` : raw });
+    } finally {
+      setTesting(false);
+    }
+  };
+
   return (
-    <div className="max-w-lg rounded-lg border border-border p-4">
-      <h3 className="mb-3 text-sm font-semibold">{initial.id ? "Edit" : "New"} connection</h3>
+    <div className="max-w-2xl rounded-lg border border-border p-4">
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className="text-sm font-semibold">{initial.id ? "Edit" : "New"} connection</h3>
+        {isVaulted && (
+          <Badge variant="success" className="gap-1 text-[10px]">
+            <Lock className="size-3" /> Encrypted credential saved
+          </Badge>
+        )}
+      </div>
       <div className="flex flex-col gap-3">
-        <Field label="Name"><Input value={c.name} onChange={(e) => patch({ name: e.target.value })} /></Field>
-        <Field label="Engine">
+        <Field label="Connection name"><Input value={c.name} onChange={(e) => patch({ name: e.target.value })} /></Field>
+        <Field label="Database type">
           <select
             value={c.engine}
             onChange={(e) => { const engine = e.target.value as DbEngine; patch({ engine, port: DEFAULT_PORTS[engine] }); }}
@@ -1172,7 +1371,7 @@ function ConnectionForm({
                 <Textarea mono value={c.rawConnString ?? ""} onChange={(e) => patch({ rawConnString: e.target.value })} className="min-h-24" placeholder={RAW_HINT[c.engine]} />
                 <Hint>
                   Passed straight to the driver — expected format: <span className="mono">{RAW_HINT[c.engine]}</span>.
-                  Not saved to disk (may contain a password); re-paste it each session.
+                  Not written to localStorage.
                 </Hint>
                 {c.engine === "mssql" && (c.rawConnString ?? "").trim() && (
                   <div className="flex flex-col gap-1">
@@ -1193,7 +1392,6 @@ function ConnectionForm({
                     >
                       Convert to fields
                     </Button>
-                    <Hint>Fills the form below from the string so the connection is saved and reusable. The password moves to the session-only box.</Hint>
                     {convertNotes.map((n, i) => <p key={i} className="text-[11px] text-muted-foreground">• {n}</p>)}
                   </div>
                 )}
@@ -1223,12 +1421,10 @@ function ConnectionForm({
                 </div>
                 {c.engine === "mssql" && (
                   <Hint>
-                    Write a named instance straight into Host — <span className="mono">HOST\SQLEXPRESS</span> — and leave
-                    Port empty; its dynamic port is resolved through the SQL Browser when you connect. A plain host uses{" "}
-                    <b>1433</b> unless you set a port. TCP/IP must be <b>enabled</b> for the instance.
+                    Write a named instance straight into Host — <span className="mono">HOST\SQLEXPRESS</span> — and leave Port empty for SQL Browser discovery.
                   </Hint>
                 )}
-                <Field label="Database"><Input value={c.database ?? ""} onChange={(e) => patch({ database: e.target.value })} placeholder={c.engine === "mssql" ? "master" : ""} /></Field>
+                <Field label="Database name"><Input value={c.database ?? ""} onChange={(e) => patch({ database: e.target.value })} placeholder={c.engine === "mssql" ? "master" : ""} /></Field>
 
                 {c.engine === "mssql" && (
                   <label className="flex items-center gap-2 text-sm">
@@ -1239,63 +1435,78 @@ function ConnectionForm({
 
                 {!(c.engine === "mssql" && c.integratedSecurity) && (
                   <>
-                    <Field label="User">
+                    <Field label="Username">
                       <Input value={c.user ?? ""} onChange={(e) => patch({ user: e.target.value })} placeholder={c.engine === "mssql" ? "sa" : ""} />
-                      {c.engine === "mssql" && <Hint>SQL login. Requires the server to allow <b>SQL Server &amp; Windows Authentication mode</b> (mixed mode). If only Windows auth is enabled, tick the box above instead.</Hint>}
                     </Field>
-                    {/* Without a field here, users put the password in whatever box looks free —
-                        and every other field on this form IS written to disk. */}
-                    <Field label="Password (this session only)">
-                      <Input
-                        type="password"
-                        autoComplete="off"
-                        value={pastedPassword ?? ""}
-                        onChange={(e) => setPastedPassword(e.target.value)}
-                        placeholder={knownCredential ? "Using the stored password — type to override" : "Kept in memory, never written to disk"}
-                      />
-                      {knownCredential && !pastedPassword && (
-                        <p className="flex items-center gap-1 text-[11px] text-success">
-                          <KeyRound className="size-3" />
-                          A verified password for {credentialLabel(knownCredential)} is already in memory and will be used.
-                        </p>
-                      )}
-                      <Hint>
-                        Held in memory until the app closes. Every other field on this form <b>is</b> saved to disk —
-                        never type a password into Name, Environment or Database.
-                      </Hint>
+                    <Field label="Password">
+                      <div className="flex gap-1.5">
+                        <Input
+                          type={showPassword ? "text" : "password"}
+                          autoComplete="off"
+                          value={pastedPassword ?? ""}
+                          onChange={(e) => setPastedPassword(e.target.value)}
+                          placeholder={isVaulted ? "•••••••• (encrypted in DPAPI vault — type to update)" : knownCredential ? "Using verified server credential" : "Enter password"}
+                        />
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="outline"
+                          className="shrink-0"
+                          onClick={() => setShowPassword((v) => !v)}
+                          title={showPassword ? "Hide password" : "Show password"}
+                          aria-label={showPassword ? "Hide password" : "Show password"}
+                        >
+                          {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                        </Button>
+                        {isVaulted && initial.id && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="shrink-0 text-destructive"
+                            onClick={async () => {
+                              await onForgetVault(initial.id);
+                              setPastedPassword("");
+                            }}
+                          >
+                            Forget
+                          </Button>
+                        )}
+                      </div>
+                      <label className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          checked={persistSecret}
+                          disabled={!isTauri()}
+                          onChange={(e) => setPersistSecret(e.target.checked)}
+                        />
+                        {isTauri()
+                          ? "Encrypt & persist password at rest using Windows DPAPI (never stored as plaintext)"
+                          : "Desktop DPAPI persistence unavailable in browser dev mode (memory only)"}
+                      </label>
                     </Field>
                   </>
                 )}
 
-                {c.engine === "mssql" && (
-                  <>
-                    <label className="flex items-center gap-2 text-sm">
-                      <input type="checkbox" checked={c.trustServerCertificate !== false} onChange={(e) => patch({ trustServerCertificate: e.target.checked })} />
-                      Trust server certificate (needed for local/self-signed)
-                    </label>
-                    {c.trustServerCertificate === false && (
-                      <Hint>
-                        The server's certificate will be verified. A self-signed or mismatched certificate will now be
-                        rejected rather than accepted silently.
-                      </Hint>
-                    )}
-                    <Field label="Encryption">
-                      <select
-                        value={c.encrypt === undefined ? "" : String(c.encrypt)}
-                        onChange={(e) => patch({ encrypt: e.target.value === "" ? undefined : e.target.value === "true" })}
-                        className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                      >
-                        <option value="">Driver default</option>
-                        <option value="true">Required (Encrypt=true)</option>
-                        <option value="false">Off (Encrypt=false)</option>
-                      </select>
-                      <Hint>
-                        Only sent when you choose one. A server with no certificate configured refuses
-                        <span className="mono"> Encrypt=true</span>, so there is no safe default to impose.
-                      </Hint>
-                    </Field>
-                  </>
-                )}
+                {/* SSL / TLS settings */}
+                <div className="rounded-md border border-border bg-secondary/20 p-3 space-y-2">
+                  <div className="text-xs font-medium">SSL / TLS Settings</div>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={c.trustServerCertificate !== false} onChange={(e) => patch({ trustServerCertificate: e.target.checked })} />
+                    Trust self-signed / local server certificate
+                  </label>
+                  <Field label="Encryption mode">
+                    <select
+                      value={c.encrypt === undefined ? "" : String(c.encrypt)}
+                      onChange={(e) => patch({ encrypt: e.target.value === "" ? undefined : e.target.value === "true" })}
+                      className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-xs"
+                    >
+                      <option value="">Driver default</option>
+                      <option value="true">Required (TLS / Encrypt=true)</option>
+                      <option value="false">Disabled (Encrypt=false)</option>
+                    </select>
+                  </Field>
+                </div>
               </>
             )}
           </>
@@ -1307,8 +1518,7 @@ function ConnectionForm({
             {looksLikeSecret(c.environment) && (
               <p className="flex items-start gap-1 text-[11px] text-destructive">
                 <TriangleAlert className="mt-0.5 size-3 shrink-0" />
-                This looks like a password. Environment is a label (DEV / QA / PROD) and <b>is saved to disk</b> — put
-                credentials in the Password field above.
+                This looks like a password. Put credentials in the Password field above.
               </p>
             )}
           </Field>
@@ -1318,10 +1528,17 @@ function ConnectionForm({
           </div>
         </div>
 
-        <p className="text-[11px] text-muted-foreground">Passwords are entered per session and never stored on disk.</p>
+        {testBanner && (
+          <div className={cn("rounded-md border p-2 text-xs whitespace-pre-line", testBanner.ok ? "border-success/40 bg-success/10 text-success" : "border-destructive/40 bg-destructive/10 text-destructive")}>
+            {testBanner.msg}
+          </div>
+        )}
 
-        <div className="flex gap-2">
-          <Button size="sm" onClick={() => onSave(c, pastedPassword)} disabled={!c.name.trim()}>Save</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => onSave(c, pastedPassword, persistSecret)} disabled={!c.name.trim()}>Save Configuration</Button>
+          <Button size="sm" variant="outline" onClick={testFormConn} disabled={!isTauri() || testing}>
+            <Plug className="size-3.5" /> {testing ? "Testing…" : "Test Connection"}
+          </Button>
           <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
         </div>
       </div>
@@ -1560,8 +1777,24 @@ function ResultView({ result, codeGen, setCodeGen, debugEvent }: { result: Query
         )}
         <div className="ml-auto flex gap-1">
           <AddToDebug makeEvent={debugEvent} label="Debug" variant="ghost" />
-          <CopyButton value={toCsv(result)} label="CSV" />
-          <CopyButton value={JSON.stringify(toObjects(result), null, 2)} label="JSON" />
+          <CopyButton value={toCsv(result)} label="Copy CSV" />
+          <Button
+            size="sm"
+            variant="outline"
+            title="Download CSV file"
+            onClick={() => downloadText("query-result.csv", toCsv(result), "text/csv")}
+          >
+            <Download className="size-3.5" /> CSV
+          </Button>
+          <CopyButton value={JSON.stringify(toObjects(result), null, 2)} label="Copy JSON" />
+          <Button
+            size="sm"
+            variant="outline"
+            title="Download JSON file"
+            onClick={() => downloadText("query-result.json", JSON.stringify(toObjects(result), null, 2), "application/json")}
+          >
+            <Download className="size-3.5" /> JSON
+          </Button>
           <select
             value={codeGen ?? ""}
             onChange={(e) => setCodeGen((e.target.value || null) as CodeGen | null)}
@@ -1670,4 +1903,14 @@ function toCsv(r: QueryResult): string {
   const head = r.columns.map(esc).join(",");
   const body = r.rows.map((row) => row.map(esc).join(",")).join("\n");
   return `${head}\n${body}`;
+}
+
+function downloadText(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }

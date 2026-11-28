@@ -73,3 +73,43 @@ export function indexQuery(engine: DbEngine, schema: string | null, name: string
       return null;
   }
 }
+
+/** SQL listing a table's foreign-key relationships (column -> referenced table/column). */
+export function foreignKeyQuery(engine: DbEngine, schema: string | null, name: string): string | null {
+  const nameLit = name.replace(/'/g, "''");
+  const schemaLit = (schema ?? "").replace(/'/g, "''");
+  switch (engine) {
+    case "mssql":
+      return (
+        `SELECT fk.name AS constraint_name, COL_NAME(fkc.parent_object_id, fkc.parent_column_id) AS column_name, ` +
+        `OBJECT_SCHEMA_NAME(fkc.referenced_object_id) + '.' + OBJECT_NAME(fkc.referenced_object_id) AS referenced_table, ` +
+        `COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) AS referenced_column ` +
+        `FROM sys.foreign_keys fk ` +
+        `JOIN sys.foreign_key_columns fkc ON fk.object_id = fkc.constraint_object_id ` +
+        `WHERE OBJECT_NAME(fk.parent_object_id) = '${nameLit}'` +
+        (schemaLit ? ` AND OBJECT_SCHEMA_NAME(fk.parent_object_id) = '${schemaLit}'` : "")
+      );
+    case "postgres":
+      return (
+        `SELECT tc.constraint_name, kcu.column_name, ` +
+        `ccu.table_schema || '.' || ccu.table_name AS referenced_table, ccu.column_name AS referenced_column ` +
+        `FROM information_schema.table_constraints tc ` +
+        `JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema ` +
+        `JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema ` +
+        `WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_name = '${nameLit}'` +
+        (schemaLit ? ` AND tc.table_schema = '${schemaLit}'` : "")
+      );
+    case "mysql":
+      return (
+        `SELECT CONSTRAINT_NAME AS constraint_name, COLUMN_NAME AS column_name, ` +
+        `CONCAT(REFERENCED_TABLE_SCHEMA, '.', REFERENCED_TABLE_NAME) AS referenced_table, REFERENCED_COLUMN_NAME AS referenced_column ` +
+        `FROM information_schema.KEY_COLUMN_USAGE ` +
+        `WHERE REFERENCED_TABLE_NAME IS NOT NULL AND TABLE_NAME = '${nameLit}'` +
+        (schemaLit ? ` AND TABLE_SCHEMA = '${schemaLit}'` : "")
+      );
+    case "sqlite":
+      return `PRAGMA foreign_key_list('${nameLit}')`;
+    default:
+      return null;
+  }
+}

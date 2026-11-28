@@ -1,8 +1,8 @@
 [package]
 name = "devhelper"
 version = "0.1.0"
-description = "DevHelper — Your Everyday Developer Toolbox"
-authors = ["DevHelper"]
+description = "TDM-DEV-HELPER — Advanced AI-Powered Full-Stack Developer Engineering Workstation"
+authors = ["TARAKANTA DASMOHAPATRA <tmohapatra111@gmail.com>"]
 edition = "2021"
 rust-version = "1.77.2"
 
@@ -23,7 +23,7 @@ serde_json = "1"
 sysinfo = "0.32"
 tokio-postgres = "0.7"
 rusqlite = { version = "0.32", features = ["bundled"] }
-tokio = { version = "1", features = ["net", "rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 # native-tls => Windows SChannel: far more compatible with local SQL Server than rustls.
 # winauth => Windows integrated (SSPI) authentication.
@@ -32,6 +32,7 @@ mysql_async = { version = "0.34", default-features = false, features = ["default
 chrono = "0.4"
 rust_decimal = "1"
 uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
 # WebSocket client. native-tls matches the TLS stack already linked for SQL Server, and a
 # native client (unlike the browser's WebSocket API) can set handshake headers such as
 # Authorization — the reason this is not done in the webview.

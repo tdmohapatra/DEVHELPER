@@ -1,13 +1,13 @@
-# DevHelper
+# TDM-DEV-HELPER
 
-> Your Everyday Developer Toolbox — a fast, local-first Windows developer utility app.
+> **Advanced AI-Powered Full-Stack Developer Engineering Workstation**  
+> Architected & Built by **TARAKANTA DASMOHAPATRA** ([tmohapatra111@gmail.com](mailto:tmohapatra111@gmail.com))  
+> [GitHub Profile](https://github.com/tdmohapatra) · [LinkedIn Profile](https://www.linkedin.com/in/tarakanta-dasmohapatra)
 
-DevHelper bundles the small utilities developers use every day (JSON tools, JWT
-decoding, GUID/timestamp/Base64/URL helpers, regex testing, port checking, and more)
-into one keyboard-driven desktop app built with **Tauri 2 + React + TypeScript**.
+**TDM-DEV-HELPER** unifies 40+ mission-critical developer tools into one ultra-fast, local-first Windows workstation built with **Tauri 2 + Rust + React 18 + TypeScript**.
 
-See [`INFO.md`](./INFO.md) for the product overview, [`ARCHITECTURE.md`](./ARCHITECTURE.md)
-for design decisions, and [`STATUS.md`](./STATUS.md) for a dated log of completed work.
+📖 **Read the complete documentation in [`TDM-DEV-HELPER.md`](./TDM-DEV-HELPER.md)**.  
+See [`INFO.md`](./INFO.md) for the product vision, [`ARCHITECTURE.md`](./ARCHITECTURE.md) for architecture, and [`STATUS.md`](./STATUS.md) for the work log.
 
 ---
 

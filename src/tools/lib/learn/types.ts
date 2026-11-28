@@ -1,16 +1,21 @@
 /**
- * Interview preparation content model.
+ * Technical Knowledge Hub & Interview Preparation content model.
  *
- * A question is a self-contained revision card: the answer as Markdown, an optional code
- * example, an optional ASCII diagram, and the follow-ups an interviewer usually asks
- * next. Follow-ups matter more than breadth — most interviews fail on the second
- * question, not the first.
+ * Each entry supports simple explanation (`answer`), real-world use cases,
+ * architecture diagrams, practical code examples, common mistakes, pros/cons,
+ * interview follow-up Q&A, best practices, hands-on exercises, and quick revision notes.
  */
 
 export type TopicId =
   | "csharp"
   | "oop"
   | "dotnet"
+  | "architecture"
+  | "security"
+  | "caching"
+  | "ai-rag"
+  | "python-ds"
+  | "react-frontend"
   | "azure"
   | "database"
   | "messaging"
@@ -32,17 +37,24 @@ export interface Question {
   subtopic: string;
   level: Level;
   question: string;
-  /** Markdown. Headings, lists and inline code render; keep it tight. */
+  /** Simple explanation in Markdown. */
   answer: string;
-  /** Language hint for the example, e.g. `csharp`, `sql`, `bash`. */
+  /** Language hint for the example, e.g. `csharp`, `python`, `typescript`, `sql`, `bash`. */
   language?: string;
   code?: string;
-  /** ASCII diagram, rendered in a monospace block. */
+  /** ASCII or Mermaid-style architecture diagram. */
   diagram?: string;
   followUps?: FollowUp[];
   tags: string[];
   /** True for questions that come up in almost every interview on the topic. */
   mustKnow?: boolean;
+  /** Structured learning sections. */
+  useCases?: string[];
+  commonMistakes?: string[];
+  prosCons?: { pros: string[]; cons: string[] };
+  bestPractices?: string[];
+  exercises?: string[];
+  revisionNotes?: string[];
 }
 
 export interface Topic {
@@ -54,13 +66,19 @@ export interface Topic {
 }
 
 export const TOPICS: Topic[] = [
-  { id: "csharp", label: "C#", description: "Language features, memory, async, collections", icon: "Code2" },
-  { id: "oop", label: "OOP & Design", description: "Principles, SOLID, patterns", icon: "Boxes" },
-  { id: "dotnet", label: ".NET", description: "ASP.NET Core, DI, EF Core, hosting", icon: "Layers" },
-  { id: "azure", label: "Azure", description: "App hosting, storage, messaging, identity", icon: "Cloud" },
-  { id: "database", label: "Databases", description: "SQL, indexing, transactions, tuning", icon: "Database" },
-  { id: "messaging", label: "Messaging & Queues", description: "Kafka, RabbitMQ, Service Bus, patterns", icon: "MessagesSquare" },
-  { id: "programming", label: "Programming", description: "Concurrency, testing, APIs, general craft", icon: "Braces" },
+  { id: "dotnet", label: ".NET 10 & ASP.NET Core", description: "Minimal APIs, Middleware, DI, EF Core, Dapper, Hosting, Versioning", icon: "Layers" },
+  { id: "csharp", label: "C#", description: "Language features, memory, async, LINQ, collections", icon: "Code2" },
+  { id: "architecture", label: "Software Architecture", description: "Clean, Onion, Hexagonal, DDD, CQRS, MediatR, Saga, Outbox", icon: "Boxes" },
+  { id: "security", label: "Auth & Security", description: "JWT, OAuth 2.0, OIDC, Keycloak, RBAC, CORS, CSRF, XSS, SQLi", icon: "ShieldCheck" },
+  { id: "messaging", label: "Messaging & Distributed", description: "Kafka, RabbitMQ, NATS, SQS, Service Bus, SignalR, DLQ, Retries", icon: "MessagesSquare" },
+  { id: "caching", label: "Caching & Redis", description: "In-Memory, Redis, Cache-Aside, Write-Through, Distributed Locks", icon: "HardDrive" },
+  { id: "ai-rag", label: "AI, Vector DBs & RAG", description: "LLMs, Embeddings, RAG, Agents, Semantic Kernel, LangChain, Qdrant", icon: "Bot" },
+  { id: "python-ds", label: "Python & Data Science", description: "Python, FastAPI, NumPy, Pandas, Scikit-learn, ML, Statistics", icon: "Braces" },
+  { id: "react-frontend", label: "React & Frontend", description: "JS/TS, Hooks, Redux Toolkit, Router, Forms, Testing, Performance", icon: "Globe" },
+  { id: "database", label: "Database Concepts", description: "SQL Server, Postgres, Oracle, MySQL, MongoDB, Indexing, Plans", icon: "Database" },
+  { id: "oop", label: "OOP & SOLID", description: "Principles, SOLID, design patterns", icon: "Boxes" },
+  { id: "azure", label: "Azure Cloud", description: "App hosting, storage, messaging, identity", icon: "Cloud" },
+  { id: "programming", label: "Programming Craft", description: "Concurrency, testing, APIs, general engineering", icon: "Braces" },
   { id: "dsa", label: "DSA", description: "Data structures, algorithms, complexity", icon: "Binary" },
   { id: "system-design", label: "System Design", description: "Scaling, consistency, architecture", icon: "Network" },
 ];

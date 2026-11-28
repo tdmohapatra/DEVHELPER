@@ -32,3 +32,7 @@ npm-debug.log*
 *.sqlite
 *.sqlite3
 *.db
+
+# Binaries
+*.exe
+*.msi

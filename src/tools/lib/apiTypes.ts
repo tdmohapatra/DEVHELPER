@@ -88,6 +88,15 @@ export interface ApiFolder {
   id: string;
   name: string;
   requestIds: string[];
+  collectionId?: string;
+}
+
+export interface ApiCollection {
+  id: string;
+  name: string;
+  description?: string;
+  folderIds: string[];
+  requestIds: string[];
 }
 
 /** A typed service the environment points at (metadata only — no secrets stored here). */

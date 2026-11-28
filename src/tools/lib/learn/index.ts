@@ -18,6 +18,13 @@ import { CSHARP_EXTRA, OOP_EXTRA } from "./extraCsharpOop";
 import { DOTNET_EXTRA, AZURE_EXTRA } from "./extraDotnetAzure";
 import { DATABASE_EXTRA, MESSAGING_EXTRA } from "./extraDataMessaging";
 import { PROGRAMMING_EXTRA, DSA_EXTRA, SYSTEM_DESIGN_EXTRA } from "./extraProgrammingDsaDesign";
+import { ARCHITECTURE_QUESTIONS } from "./architecture";
+import { SECURITY_QUESTIONS } from "./security";
+import { CACHING_QUESTIONS } from "./caching";
+import { AI_RAG_QUESTIONS } from "./aiRag";
+import { PYTHON_DS_QUESTIONS } from "./pythonDs";
+import { REACT_FRONTEND_QUESTIONS } from "./reactFrontend";
+import { EXTRA_DOTNET10_DB_MESSAGING } from "./extraDotnet10Database";
 import type { Level, Question, TopicId } from "./types";
 
 export * from "./types";
@@ -29,6 +36,13 @@ export const BUILT_IN_QUESTIONS: Question[] = [
   ...OOP_EXTRA,
   ...DOTNET_QUESTIONS,
   ...DOTNET_EXTRA,
+  ...ARCHITECTURE_QUESTIONS,
+  ...SECURITY_QUESTIONS,
+  ...CACHING_QUESTIONS,
+  ...AI_RAG_QUESTIONS,
+  ...PYTHON_DS_QUESTIONS,
+  ...REACT_FRONTEND_QUESTIONS,
+  ...EXTRA_DOTNET10_DB_MESSAGING,
   ...AZURE_QUESTIONS,
   ...AZURE_EXTRA,
   ...DATABASE_QUESTIONS,

@@ -1,6 +1,9 @@
 mod commands;
 
-use commands::{db, docker, files, mssql, network, ports, process, redis, sysprobe, system, toolchain, ws};
+use commands::{
+    credentials, db, docker, files, media, mock_server, mssql, network, nginx, ports, process,
+    redis, security, ssh, sysprobe, system, toolchain, workspace, ws,
+};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
@@ -32,6 +35,12 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         // Live WebSocket connections, owned by the Rust side and addressed by id.
         .manage(ws::WsRegistry::default())
+        // Token-authenticated local HTTP range server for Multimedia Studio.
+        .manage(media::MediaServerState::default())
+        // Local Webhook Receiver & Mock HTTP Server.
+        .manage(mock_server::MockServerState::default())
+        // Active SSH tunnel processes.
+        .manage(ssh::SshTunnelRegistry::default())
         .setup(move |app| {
             // System tray with a quick-actions menu.
             let open = MenuItem::with_id(app, "open", "Open DevHelper", true, None::<&str>)?;
@@ -58,8 +67,16 @@ pub fn run() {
             system::app_info,
             docker::docker_ps,
             docker::docker_images,
+            docker::docker_volumes,
+            docker::docker_networks,
+            docker::docker_version_info,
             docker::docker_action,
             docker::docker_logs,
+            docker::docker_exec,
+            docker::docker_run,
+            docker::docker_build,
+            docker::docker_compose,
+            docker::docker_prune,
             process::list_processes,
             process::kill_pid,
             network::tcp_check,
@@ -81,6 +98,46 @@ pub fn run() {
             toolchain::toolchain_probe,
             toolchain::toolchain_install,
             toolchain::toolchain_winget_available,
+            credentials::vault_set_secret,
+            credentials::vault_get_secret,
+            credentials::vault_delete_secret,
+            credentials::vault_list_keys,
+            credentials::vault_clear,
+            nginx::nginx_detect,
+            nginx::nginx_test_config,
+            nginx::nginx_write_config,
+            nginx::nginx_control,
+            security::file_checksum,
+            security::inspect_tls,
+            media::pick_media_folder,
+            media::scan_media_dir,
+            mock_server::start_mock_server,
+            mock_server::stop_mock_server,
+            mock_server::mock_server_status,
+            mock_server::list_mock_routes,
+            mock_server::upsert_mock_route,
+            mock_server::delete_mock_route,
+            mock_server::list_captured_webhooks,
+            mock_server::clear_captured_webhooks,
+            ssh::ssh_test_connection,
+            ssh::ssh_run_command,
+            ssh::ssh_start_tunnel,
+            ssh::ssh_stop_tunnel,
+            ssh::ssh_list_tunnels,
+            workspace::list_dir_entries,
+            workspace::fs_create_dir,
+            workspace::fs_rename_path,
+            workspace::fs_write_text_file,
+            workspace::fs_delete_path,
+            workspace::scan_build_artifacts,
+            workspace::delete_artifact_dirs,
+            workspace::search_workspace,
+            workspace::detect_project_meta,
+            workspace::git_exec,
+            workspace::list_windows_services,
+            workspace::control_windows_service,
+            workspace::read_hosts_file,
+            workspace::write_hosts_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DevHelper");

@@ -37,7 +37,18 @@ export function Dashboard() {
   const quickTools = TOOLS.filter((t) => t.category === "quick");
 
   // A few high-value shortcuts surfaced on the home screen.
-  const jumps = ["json-formatter", "api-tester", "database-toolkit", "debug-session", "jwt-decoder", "command-cheatsheet"]
+  const jumps = [
+    "ai-assistant",
+    "database-toolkit",
+    "api-tester",
+    "nginx-studio",
+    "security-toolkit",
+    "map-studio",
+    "multimedia-studio",
+    "custom-browser",
+    "json-formatter",
+    "learn-hub",
+  ]
     .map(getTool)
     .filter(Boolean) as Tool[];
 
@@ -47,6 +58,12 @@ export function Dashboard() {
       <div className="relative border-b border-border">
         <div className="pointer-events-none absolute inset-0 bg-grid opacity-60" aria-hidden />
         <div className="relative mx-auto max-w-6xl px-6 pb-8 pt-10">
+          <div className="flex items-center gap-2.5 mb-2">
+            <span className="inline-flex items-center rounded-md bg-primary/15 px-2.5 py-0.5 text-xs font-bold text-primary border border-primary/30 tracking-wide">
+              TDM-DEV-HELPER
+            </span>
+            <span className="text-xs text-muted-foreground font-medium">by TARAKANTA DASMOHAPATRA</span>
+          </div>
           <h1 className="text-2xl font-semibold tracking-tight">Developer Command Centre</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">Everything for your daily workflow — search, run, inspect, debug.</p>
 

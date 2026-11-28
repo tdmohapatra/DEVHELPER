@@ -15,6 +15,9 @@ import {
   Code,
   FolderKanban,
   TerminalSquare,
+  Map,
+  Film,
+  Compass,
   type LucideIcon,
 } from "lucide-react";
 import type { CategoryId } from "./types";
@@ -33,6 +36,9 @@ export const CATEGORY_ICONS: Record<CategoryId, LucideIcon> = {
   messaging: MessagesSquare,
   diagnostics: Activity,
   ai: Bot,
+  map: Map,
+  multimedia: Film,
+  browser: Compass,
   snippets: Code,
   projects: FolderKanban,
   commands: TerminalSquare,

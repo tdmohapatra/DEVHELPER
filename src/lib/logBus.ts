@@ -145,3 +145,16 @@ export function logsToText(list: LogEntry[]): string {
     })
     .join("\n");
 }
+
+import { useState, useEffect } from "react";
+
+export function useLogBus(): LogEntry[] {
+  const [items, setItems] = useState<LogEntry[]>(() => getLogs());
+  useEffect(() => {
+    return subscribeLogs((updated) => {
+      setItems(updated);
+    });
+  }, []);
+  return items;
+}
+

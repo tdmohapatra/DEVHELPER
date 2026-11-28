@@ -73,7 +73,7 @@ export function Sidebar() {
         <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
           <Wrench className="size-3.5" />
         </div>
-        <div className="min-w-0 truncate text-sm font-semibold tracking-tight">DevHelper</div>
+        <div className="min-w-0 truncate text-sm font-bold tracking-tight text-foreground">TDM-DEV-HELPER</div>
         <button
           onClick={toggleSidebar}
           title="Collapse sidebar (Ctrl+B)"

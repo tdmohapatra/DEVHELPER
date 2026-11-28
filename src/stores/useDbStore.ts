@@ -8,6 +8,7 @@ import {
   type Credential,
   type CredentialVault,
 } from "@/tools/lib/credentials";
+import { dbVaultKey, vaultDeleteSecret, vaultGetSecret, vaultListKeys, vaultSetSecret } from "@/lib/vault";
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.floor(performance.now())));
 
@@ -27,13 +28,15 @@ interface DbState {
   activeId: string | null;
   history: DbHistoryEntry[];
   /**
-   * Session-only passwords, keyed by connection id. NEVER persisted — cleared when the
-   * app closes. Secure OS credential storage (DPAPI / Credential Manager) is a later step.
+   * Decrypted passwords held in memory for the current session. NEVER persisted to localStorage.
+   * When persisted on desktop, encrypted via Windows DPAPI in the native vault.
    */
   passwords: Record<string, string>;
+  /** Connection IDs that have an encrypted secret stored in the OS DPAPI vault. */
+  vaultedIds: string[];
   /**
    * Verified passwords keyed by server account (`engine://user@host:port`), so one entry
-   * unlocks every connection to that server. Memory only, exactly like `passwords`.
+   * unlocks every connection to that server. Memory only.
    */
   credentials: CredentialVault;
 
@@ -44,6 +47,14 @@ interface DbState {
   setPassword: (id: string, password: string) => void;
   getPassword: (id: string) => string;
   clearPasswords: () => void;
+
+  /** Persist a password encrypted via Windows DPAPI (desktop) or memory vault (web). */
+  persistVaultPassword: (connId: string, password: string) => Promise<void>;
+  /** Remove a saved encrypted password from the DPAPI vault. */
+  deleteVaultPassword: (connId: string) => Promise<void>;
+  /** Hydrate any DPAPI-encrypted passwords for saved connections into session memory. */
+  hydrateVaultPasswords: () => Promise<void>;
+
   /** Record a password that just opened a connection, and keep it on that connection. */
   rememberCredential: (conn: DbConnection, password: string) => void;
   /** Password already verified for this connection's server account, if any. */
@@ -64,6 +75,7 @@ export const useDbStore = create<DbState>()(
       activeId: null,
       history: [],
       passwords: {},
+      vaultedIds: [],
       credentials: {},
 
       upsert: (c) => {
@@ -78,15 +90,18 @@ export const useDbStore = create<DbState>()(
         });
         return id;
       },
-      remove: (id) =>
+      remove: (id) => {
+        void vaultDeleteSecret(dbVaultKey(id)).catch(() => {});
         set((s) => {
           const { [id]: _drop, ...restPw } = s.passwords;
           return {
             connections: s.connections.filter((c) => c.id !== id),
             activeId: s.activeId === id ? null : s.activeId,
             passwords: restPw,
+            vaultedIds: s.vaultedIds.filter((v) => v !== id),
           };
-        }),
+        });
+      },
       duplicate: (id) => {
         const src = get().connections.find((c) => c.id === id);
         if (!src) return null;
@@ -98,6 +113,56 @@ export const useDbStore = create<DbState>()(
       setPassword: (id, password) => set((s) => ({ passwords: { ...s.passwords, [id]: password } })),
       getPassword: (id) => get().passwords[id] ?? "",
       clearPasswords: () => set({ passwords: {}, credentials: {} }),
+
+      persistVaultPassword: async (connId, password) => {
+        const key = dbVaultKey(connId);
+        if (!password) {
+          await vaultDeleteSecret(key);
+          set((s) => ({ vaultedIds: s.vaultedIds.filter((v) => v !== connId) }));
+          return;
+        }
+        const savedNative = await vaultSetSecret(key, password);
+        set((s) => ({
+          passwords: { ...s.passwords, [connId]: password },
+          vaultedIds: savedNative ? [...new Set([...s.vaultedIds, connId])] : s.vaultedIds,
+        }));
+      },
+
+      deleteVaultPassword: async (connId) => {
+        await vaultDeleteSecret(dbVaultKey(connId));
+        set((s) => {
+          const { [connId]: _drop, ...restPw } = s.passwords;
+          return {
+            passwords: restPw,
+            vaultedIds: s.vaultedIds.filter((v) => v !== connId),
+          };
+        });
+      },
+
+      hydrateVaultPasswords: async () => {
+        try {
+          const keys = await vaultListKeys();
+          const dbKeys = keys.filter((k) => k.startsWith("db:conn:"));
+          const ids: string[] = [];
+          const loaded: Record<string, string> = {};
+          for (const k of dbKeys) {
+            const connId = k.slice("db:conn:".length);
+            const secret = await vaultGetSecret(k);
+            if (secret !== null) {
+              loaded[connId] = secret;
+              ids.push(connId);
+            }
+          }
+          if (ids.length > 0) {
+            set((s) => ({
+              passwords: { ...loaded, ...s.passwords },
+              vaultedIds: [...new Set([...s.vaultedIds, ...ids])],
+            }));
+          }
+        } catch {
+          // Best-effort vault hydration
+        }
+      },
 
       rememberCredential: (conn, password) =>
         set((s) => ({
@@ -126,9 +191,8 @@ export const useDbStore = create<DbState>()(
     }),
     {
       name: "devhelper-db",
-      // Persist connection metadata + query history. Passwords, the credential vault, the
-      // raw connection string (may contain a password), and the active selection stay in
-      // memory only.
+      // Persist connection metadata + query history ONLY. Passwords, the credential vault,
+      // raw connection strings, and vaultedIds never touch localStorage in plaintext.
       partialize: (s) => ({
         connections: s.connections.map(({ rawConnString: _raw, ...c }) => c),
         history: s.history,
