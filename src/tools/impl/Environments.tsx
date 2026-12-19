@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { Plus, Trash2, AlertTriangle, CheckCircle2, GitCompareArrows, Pencil, Eye, EyeOff, Database, Globe, HardDrive, Antenna, Rabbit, Radio, Cable } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Plus, Trash2, AlertTriangle, CheckCircle2, GitCompareArrows, Pencil, Eye, EyeOff, Database, Globe, HardDrive, Antenna, Rabbit, Radio, Cable, Lock } from "lucide-react";
+import { isTauri } from "@/lib/platform";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,7 +35,10 @@ const STATE_STYLE: Record<DiffState, string> = {
 };
 
 export function Environments() {
-  const { environments, activeEnvId, addEnvironment, updateEnvironment, deleteEnvironment, setActiveEnv } = useApiStore();
+  const { environments, activeEnvId, addEnvironment, updateEnvironment, deleteEnvironment, setActiveEnv, hydrateEnvSecrets } = useApiStore();
+  useEffect(() => {
+    void hydrateEnvSecrets();
+  }, [hydrateEnvSecrets]);
   const [mode, setMode] = useState<"edit" | "compare">("edit");
   const [newName, setNewName] = useState("");
   const [newProd, setNewProd] = useState(false);
@@ -57,7 +61,12 @@ export function Environments() {
       title="Environment Manager"
       description="Per-environment variables and typed connection references (DB / Redis / NATS / RabbitMQ / MQTT / API / WS). Compare environments; production is flagged."
       actions={
-        <div className="flex gap-1">
+        <div className="flex gap-1 items-center">
+          {isTauri() && (
+            <Badge variant="outline" className="mr-2 gap-1 text-[10px]" title="Secret-named variables (token, password, key, secret) are encrypted with Windows DPAPI">
+              <Lock className="size-3 text-success" /> DPAPI secrets
+            </Badge>
+          )}
           <Button size="sm" variant={mode === "edit" ? "secondary" : "ghost"} onClick={() => setMode("edit")}><Pencil /> Edit</Button>
           <Button size="sm" variant={mode === "compare" ? "secondary" : "ghost"} onClick={() => setMode("compare")}><GitCompareArrows /> Compare</Button>
         </div>

@@ -1,6 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { RefreshCw, Send, Search } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
+import { AddToDebug } from "@/components/AddToDebug";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -133,6 +135,14 @@ export function KafkaInspector() {
   );
 
   const totalLag = useMemo(() => computeTotalConsumerLag(lags), [lags]);
+  const setToolSnapshot = usePlatformStore((s) => s.setToolSnapshot);
+
+  useEffect(() => {
+    setToolSnapshot("kafka-inspector", {
+      summary: `Kafka (${connectionMode}) · ${selectedTopic} · total lag ${totalLag}`,
+      payload: JSON.stringify({ selectedTopic, totalLag, recordCount: filteredRecords.length }),
+    });
+  }, [connectionMode, selectedTopic, totalLag, filteredRecords.length, setToolSnapshot]);
 
   return (
     <ToolShell
@@ -145,6 +155,22 @@ export function KafkaInspector() {
             {connectionMode === "live" ? "Live Kafka REST Proxy" : "Simulated Cluster"}
           </Badge>
           <Badge variant="outline">Total Lag: {totalLag}</Badge>
+          <AddToDebug
+            label="Debug"
+            variant="ghost"
+            makeEvent={() => {
+              const latest = filteredRecords[0];
+              const corr = latest?.headers?.["x-correlation-id"] || latest?.headers?.["correlation-id"];
+              return {
+                source: "kafka",
+                status: totalLag > 100 ? "warn" : "ok",
+                title: `Kafka ${selectedTopic} (lag ${totalLag})`,
+                service: "kafka",
+                correlationId: corr,
+                payload: JSON.stringify(latest ?? { selectedTopic, totalLag }),
+              };
+            }}
+          />
         </div>
       }
     >
@@ -252,7 +278,22 @@ export function KafkaInspector() {
                   <div key={r.id} className="rounded border border-border/70 bg-background/60 p-2 text-xs font-mono">
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                       <span>key={r.key} · p{r.partition} @ offset {r.offset}</span>
-                      <Badge variant="outline" className="text-[9px] uppercase">{r.format}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline" className="text-[9px] uppercase">{r.format}</Badge>
+                        <AddToDebug
+                          label="Trace"
+                          variant="ghost"
+                          className="h-5 px-1.5 text-[10px]"
+                          makeEvent={() => ({
+                            source: "kafka",
+                            status: "info",
+                            title: `Kafka ${r.topic}[p${r.partition}@${r.offset}] (${r.key})`,
+                            service: "kafka",
+                            correlationId: r.headers?.["x-correlation-id"] || r.headers?.["correlation-id"],
+                            payload: r.value,
+                          })}
+                        />
+                      </div>
                     </div>
                     <pre className="mt-1 whitespace-pre-wrap text-[11px]">{r.value}</pre>
                   </div>

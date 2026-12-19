@@ -6,6 +6,10 @@ export interface ProjectProfile {
   name: string;
   technologies: string[];
   notes: string;
+  workspacePath?: string;
+  defaultEnvId?: string;
+  defaultDbConnId?: string;
+  dockerComposeDir?: string;
 }
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(performance.now()));
@@ -25,7 +29,16 @@ export const useProjectStore = create<ProjectState>()(
       activeId: null,
       upsert: (p) => {
         const id = p.id ?? uid();
-        const record: ProjectProfile = { id, name: p.name, technologies: p.technologies, notes: p.notes };
+        const record: ProjectProfile = {
+          id,
+          name: p.name,
+          technologies: p.technologies,
+          notes: p.notes,
+          workspacePath: p.workspacePath,
+          defaultEnvId: p.defaultEnvId,
+          defaultDbConnId: p.defaultDbConnId,
+          dockerComposeDir: p.dockerComposeDir,
+        };
         set((state) => {
           const exists = state.profiles.some((x) => x.id === id);
           return {

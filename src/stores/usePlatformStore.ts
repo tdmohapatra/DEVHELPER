@@ -57,6 +57,15 @@ export type IntegrationPayload =
       kind: "ai-prompt";
       prompt: string;
       toolId?: string;
+    }
+  | {
+      kind: "open-log";
+      path: string;
+      isDir?: boolean;
+    }
+  | {
+      kind: "open-terminal";
+      cwd: string;
     };
 
 const SECRET_RE = /(password|secret|token|api[_-]?key|authorization|ssn)\s*[:=]\s*["']?([^\s"',;}]+)/gi;
@@ -79,6 +88,7 @@ interface PlatformState {
   mockServerRunningPort: number | null;
   aiDrawerPromptDraft: string | null;
   activeProfile: { name: string; path?: string } | null;
+  contextualAiChats: Record<string, { role: "user" | "assistant"; content: string }[]>;
 
   setExecutionMode: (mode: AgentExecutionMode) => void;
   setAgentMode: (mode: AgentExecutionMode) => void;
@@ -94,6 +104,8 @@ interface PlatformState {
   setMockServerRunningPort: (port: number | null) => void;
   setAiDrawerPromptDraft: (prompt: string | null) => void;
   setActiveProfile: (profile: { name: string; path?: string } | null) => void;
+  appendContextualAiMessage: (toolId: string, msg: { role: "user" | "assistant"; content: string }) => void;
+  clearContextualAiChat: (toolId: string) => void;
 }
 
 export const usePlatformStore = create<PlatformState>()(
@@ -110,6 +122,7 @@ export const usePlatformStore = create<PlatformState>()(
       mockServerRunningPort: null,
       aiDrawerPromptDraft: null,
       activeProfile: null,
+      contextualAiChats: {},
 
       setExecutionMode: (mode) => {
         const prev = get().executionMode;
@@ -186,6 +199,17 @@ export const usePlatformStore = create<PlatformState>()(
       setMockServerRunningPort: (port) => set({ mockServerRunningPort: port }),
       setAiDrawerPromptDraft: (prompt) => set({ aiDrawerPromptDraft: prompt }),
       setActiveProfile: (profile) => set({ activeProfile: profile }),
+      appendContextualAiMessage: (toolId, msg) =>
+        set((s) => {
+          const prev = s.contextualAiChats[toolId] ?? [];
+          const next = [...prev, { role: msg.role, content: redactSensitiveText(msg.content) }].slice(-24);
+          return { contextualAiChats: { ...s.contextualAiChats, [toolId]: next } };
+        }),
+      clearContextualAiChat: (toolId) =>
+        set((s) => {
+          const { [toolId]: _, ...rest } = s.contextualAiChats;
+          return { contextualAiChats: rest };
+        }),
     }),
     {
       name: "devhelper.platform.v1",
@@ -195,6 +219,7 @@ export const usePlatformStore = create<PlatformState>()(
         agentMode: s.executionMode,
         auditLog: s.auditLog.slice(0, 120),
         auditLogs: s.auditLog.slice(0, 120),
+        contextualAiChats: s.contextualAiChats,
       }),
     }
   )

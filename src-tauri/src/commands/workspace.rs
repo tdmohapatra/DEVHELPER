@@ -1,7 +1,6 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,14 +48,6 @@ pub struct WinServiceInfo {
     pub display_name: String,
     pub status: String,
     pub start_type: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct HostsEntry {
-    pub ip: String,
-    pub hostname: String,
-    pub comment: String,
-    pub enabled: bool,
 }
 
 const SENSITIVE_NAMES: &[&str] = &[
@@ -414,22 +405,51 @@ pub fn detect_project_meta(root: String) -> Result<ProjectSummary, String> {
     })
 }
 
+fn is_destructive_git(args: &[String]) -> bool {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    match sub {
+        "reset" => has("--hard") || has("--merge"),
+        "branch" => has("-D"),
+        "checkout" => has("--") || has("--force") || has("-f"),
+        "restore" => !has("--staged") || has("--worktree"),
+        "clean" => true,
+        "push" => has("--force") || has("-f") || has("--force-with-lease") || has("--delete"),
+        "stash" => matches!(args.get(1).map(String::as_str), Some("drop" | "clear")),
+        "rebase" | "merge" => has("--abort"),
+        _ => false,
+    }
+}
+
 #[tauri::command]
 pub fn git_exec(repo_path: String, args: Vec<String>, confirmed: bool) -> Result<String, String> {
     let sub = args.first().map(String::as_str).unwrap_or("");
-    let allowed_ro = ["status", "branch", "log", "diff", "show", "rev-parse", "stash"];
-    let allowed_rw = ["add", "restore", "reset", "commit", "checkout", "switch", "merge"];
-    if !allowed_ro.contains(&sub) && !allowed_rw.contains(&sub) {
+    let allowed_ro = ["status", "branch", "log", "diff", "show", "blame", "rev-parse", "stash", "remote", "tag", "fetch"];
+    let allowed_rw = [
+        "add",
+        "restore",
+        "reset",
+        "commit",
+        "checkout",
+        "switch",
+        "merge",
+        "pull",
+        "push",
+        "cherry-pick",
+        "revert",
+        "rebase",
+        "clean",
+        "init",
+    ];
+    let allowed_config_ro = sub == "config" && args.iter().any(|a| a == "--list" || a == "--get");
+    if !allowed_ro.contains(&sub) && !allowed_rw.contains(&sub) && !allowed_config_ro {
         return Err(format!("Disallowed git subcommand: {sub}"));
     }
-    let is_destructive = (sub == "reset" && args.iter().any(|a| a == "--hard"))
-        || (sub == "branch" && args.iter().any(|a| a == "-D"))
-        || (sub == "checkout" && args.iter().any(|a| a == "--"));
-    if is_destructive && !confirmed {
+    if is_destructive_git(&args) && !confirmed {
         return Err("Destructive Git operation blocked until user confirms".into());
     }
 
-    let out = Command::new("git")
+    let out = super::hidden_command("git")
         .arg("-C")
         .arg(&repo_path)
         .args(&args)
@@ -438,7 +458,7 @@ pub fn git_exec(repo_path: String, args: Vec<String>, confirmed: bool) -> Result
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if out.status.success() {
-        Ok(stdout)
+        Ok(if stdout.trim().is_empty() && !stderr.trim().is_empty() { stderr } else { stdout })
     } else {
         Err(format!("{stderr}\n{stdout}").trim().to_string())
     }
@@ -449,7 +469,7 @@ pub fn list_windows_services() -> Result<Vec<WinServiceInfo>, String> {
     #[cfg(target_os = "windows")]
     {
         let script = "Get-Service | Select-Object -First 150 Name,DisplayName,@{N='Status';E={$_.Status.ToString()}},@{N='StartType';E={$_.StartType.ToString()}} | ConvertTo-Json -Compress";
-        let out = Command::new("powershell")
+        let out = super::hidden_command("powershell")
             .args(["-NoProfile", "-Command", script])
             .output()
             .map_err(|e| format!("PowerShell error: {e}"))?;
@@ -489,7 +509,7 @@ pub fn control_windows_service(name: String, action: String, confirmed: bool) ->
         "restart" => format!("Restart-Service -Name '{}' -ErrorAction Stop", name),
         _ => return Err("Unsupported service action".into()),
     };
-    let out = Command::new("powershell")
+    let out = super::hidden_command("powershell")
         .args(["-NoProfile", "-Command", &ps_cmd])
         .output()
         .map_err(|e| format!("Service command failed: {e}"))?;
@@ -544,5 +564,10 @@ mod tests {
         assert!(fs_delete_path("C:\\temp\\test.txt".into(), false).is_err());
         assert!(delete_artifact_dirs(vec!["C:\\proj\\node_modules".into()], false).is_err());
         assert!(delete_artifact_dirs(vec!["C:\\proj\\src".into()], true).is_err());
+        assert!(git_exec(".".into(), vec!["reset".into(), "--hard".into()], false).is_err());
+        assert!(git_exec(".".into(), vec!["push".into(), "--force".into()], false).is_err());
+        assert!(git_exec(".".into(), vec!["clean".into(), "-fd".into()], false).is_err());
+        assert!(git_exec(".".into(), vec!["restore".into(), "src/main.rs".into()], false).is_err());
+        assert!(!is_destructive_git(&["restore".into(), "--staged".into(), "a.ts".into()]));
     }
 }

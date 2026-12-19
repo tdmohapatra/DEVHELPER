@@ -1,22 +1,64 @@
 import { useEffect, useState } from "react";
-import { Search, Moon, Sun, Settings, Terminal, Info } from "lucide-react";
+import { Search, Moon, Sun, Settings, Terminal, Info, Columns2, Clipboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/useAppStore";
+import { TOOLS } from "@/tools/registry";
+import { toast } from "@/components/ui/toast";
 import { getLogs, subscribeLogs } from "@/lib/logBus";
 import { cn } from "@/lib/utils";
 import { AboutModal } from "@/components/AboutModal";
+
+const SPLIT_DEFAULTS = [
+  "terminal",
+  "log-viewer",
+  "git-workbench",
+  "browser-automation",
+  "api-tester",
+  "http-proxy",
+  "database-toolkit",
+  "ai-assistant",
+  "scratchpad",
+];
+
+function detectToolForClipboard(raw: string): { toolId: string; label: string } {
+  const s = raw.trim();
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(s)) return { toolId: "jwt-decoder", label: "JWT Token" };
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return { toolId: "guid-generator", label: "UUID / GUID" };
+  if (/^\d{10}(\d{3})?$/.test(s)) return { toolId: "unix-timestamp", label: "Unix Timestamp" };
+  if (/^https?:\/\//i.test(s)) return { toolId: "api-tester", label: "URL / HTTP Endpoint" };
+  if (s.startsWith("{") || s.startsWith("[")) return { toolId: "json-formatter", label: "JSON Payload" };
+  if (s.startsWith("<")) return { toolId: "xml-tools", label: "XML / HTML" };
+  if (/^\s*(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER)\b/i.test(s)) return { toolId: "sql-formatter", label: "SQL Query" };
+  return { toolId: "scratchpad", label: "Scratchpad" };
+}
 
 export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const openView = useAppStore((s) => s.openView);
+  const openTool = useAppStore((s) => s.openTool);
   const logDock = useAppStore((s) => s.logDock);
   const setLogDock = useAppStore((s) => s.setLogDock);
+  const splitToolId = useAppStore((s) => s.splitToolId);
+  const setSplitTool = useAppStore((s) => s.setSplitTool);
   const [aboutOpen, setAboutOpen] = useState(false);
 
   // Badge the button so a failure is visible even with the dock hidden.
   const [errors, setErrors] = useState(() => getLogs().filter((e) => e.level === "error").length);
   useEffect(() => subscribeLogs((list) => setErrors(list.filter((e) => e.level === "error").length)), []);
+
+  const smartClipboardInspect = async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (!txt.trim()) return toast.info("Clipboard is empty.");
+      const match = detectToolForClipboard(txt);
+      openTool(match.toolId);
+      toast.info(`Detected ${match.label} — opened tool`);
+    } catch {
+      openTool("scratchpad");
+      toast.info("Opened Clipboard & Scratchpad");
+    }
+  };
 
   return (
     <>
@@ -30,7 +72,39 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
           <span>Search tools &amp; actions…</span>
           <kbd className="ml-auto rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Ctrl K</kbd>
         </button>
+
+        <div className="hidden items-center gap-1 md:flex">
+          <Columns2 className={cn("size-3.5", splitToolId ? "text-primary" : "text-muted-foreground")} />
+          <select
+            value={splitToolId ?? ""}
+            onChange={(e) => setSplitTool(e.target.value || null)}
+            className="h-7 rounded-md border border-border bg-secondary/40 px-2 text-[11px] text-foreground outline-none"
+            title="Pin a second tool in Side-by-Side Split Pane"
+            aria-label="Split pane tool selector"
+          >
+            <option value="">Split Pane: Off</option>
+            {SPLIT_DEFAULTS.map((id) => {
+              const t = TOOLS.find((x) => x.id === id);
+              return t ? (
+                <option key={t.id} value={t.id}>
+                  Pin: {t.name}
+                </option>
+              ) : null;
+            })}
+          </select>
+        </div>
+
         <div className="ml-auto flex items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7 text-muted-foreground hover:text-foreground"
+            title="Smart Clipboard Inspect (detect JWT/JSON/URL/UUID/SQL)"
+            aria-label="Smart Clipboard Inspect"
+            onClick={() => void smartClipboardInspect()}
+          >
+            <Clipboard className="size-3.5" />
+          </Button>
           <Button
             variant="ghost"
             size="icon"

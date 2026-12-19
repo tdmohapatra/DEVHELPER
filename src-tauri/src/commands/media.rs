@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 use tauri::State;
@@ -269,7 +268,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   Write-Output $dlg.SelectedPath
 }
 "#;
-            let out = Command::new("powershell")
+            let out = super::hidden_command("powershell")
                 .args(["-NoProfile", "-STA", "-Command", script])
                 .output()
                 .map_err(|e| format!("Failed to open folder dialog: {e}"))?;

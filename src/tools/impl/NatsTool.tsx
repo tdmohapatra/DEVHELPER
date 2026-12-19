@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { RefreshCw, Antenna, Activity, Plug, Layers, Network, AlertTriangle, Radio, Search } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
+import { AddToDebug } from "@/components/AddToDebug";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -9,6 +10,8 @@ import { cn } from "@/lib/utils";
 import { executeRequest } from "@/lib/http";
 import { NativeNotice } from "@/components/NativeNotice";
 import { isTauri } from "@/lib/platform";
+import { useApiStore } from "@/stores/useApiStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import {
   allConsumers,
   allStreams,
@@ -58,11 +61,21 @@ const RAW_PATHS = [
 ];
 
 export function NatsTool() {
+  const activeEnv = useApiStore((s) => s.environments.find((e) => e.id === s.activeEnvId));
+  const envNats = activeEnv?.connections?.find((c) => c.kind === "nats");
+  const setToolSnapshot = usePlatformStore((s) => s.setToolSnapshot);
+
   const [server, setServer] = useState("localhost:8222");
   const [tab, setTab] = useState<Tab>("overview");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    if (envNats?.fields?.url) {
+      setServer(withMonitorPort(envNats.fields.url));
+    }
+  }, [envNats?.fields?.url]);
 
   const [varz, setVarz] = useState<Varz | null>(null);
   const [connz, setConnz] = useState<Connz | null>(null);
@@ -161,11 +174,35 @@ export function NatsTool() {
   const jsMemLimit = jsz?.config?.max_memory ?? varz?.jetstream?.config?.max_memory;
   const jsStoreLimit = jsz?.config?.max_storage ?? varz?.jetstream?.config?.max_storage;
 
+  useEffect(() => {
+    setToolSnapshot("nats", {
+      summary: loaded && varz ? `NATS ${varz.server_name || server} (${streams.length} streams, ${consumers.length} consumers)` : `NATS ${server}`,
+      error: error || undefined,
+      payload: loaded ? JSON.stringify({ findings: findings.slice(0, 8), streams: streams.length, consumers: consumers.length }) : undefined,
+    });
+  }, [loaded, varz, server, streams.length, consumers.length, error, findings, setToolSnapshot]);
+
   return (
     <ToolShell
       toolId="nats"
       title="NATS"
       description="Server, connections, subjects and JetStream streams and consumers, over the monitoring port."
+      actions={
+        loaded || error ? (
+          <AddToDebug
+            label="Debug"
+            variant="ghost"
+            makeEvent={() => ({
+              source: "nats",
+              status: error || findings.some((f) => f.severity === "bad") ? "error" : findings.some((f) => f.severity === "warn") ? "warn" : "ok",
+              title: error ? `NATS ${server} error` : `NATS ${varz?.server_name || server} (${streams.length} streams)`,
+              service: "nats",
+              error: error || undefined,
+              payload: JSON.stringify({ findings, streams: streams.length, consumers: consumers.length }),
+            })}
+          />
+        ) : undefined
+      }
     >
       {!isTauri() && <NativeNotice what="Reading a NATS server" />}
 

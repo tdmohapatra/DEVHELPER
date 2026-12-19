@@ -1,13 +1,15 @@
-import { useMemo, useState } from "react";
-import { Search, Sparkles, TriangleAlert, ClipboardPaste, FolderPlus, Clock } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Search, Sparkles, TriangleAlert, ClipboardPaste, FolderPlus, Clock, Radio, Play, Square, Trash2 } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/CopyButton";
 import { Markdown } from "@/components/Markdown";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
+import { invokeNative, isTauri } from "@/lib/platform";
 import { useDebugStore } from "@/stores/useDebugStore";
 import { useAiStore } from "@/stores/useAiStore";
 import { aiChat, aiDestinationLabel } from "@/lib/ai";
@@ -92,6 +94,26 @@ function ServiceFlowSvg({ hops }: { hops: ServiceHop[] }) {
 let SYNTH = 0;
 const synthId = () => `trace-${++SYNTH}`;
 
+interface OtlpSpan {
+  trace_id: string;
+  span_id: string;
+  parent_span_id: string;
+  service_name: string;
+  name: string;
+  kind: string;
+  status_code: string;
+  status_message: string;
+  start_ms: number;
+  duration_ms: number;
+  attributes: Record<string, string>;
+}
+
+interface OtlpStatus {
+  running: boolean;
+  port: number | null;
+  span_count: number;
+}
+
 export function TraceExplorer() {
   const sessions = useDebugStore((s) => s.sessions);
   const createSession = useDebugStore((s) => s.createSession);
@@ -105,16 +127,70 @@ export function TraceExplorer() {
   const [aiOut, setAiOut] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
 
-  // All events across every session, plus any pasted-and-parsed logs.
+  const [otlpPort, setOtlpPort] = useState("4318");
+  const [otlpStatus, setOtlpStatus] = useState<OtlpStatus>({ running: false, port: null, span_count: 0 });
+  const [otlpSpans, setOtlpSpans] = useState<OtlpSpan[]>([]);
+
+  const refreshOtlp = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const [st, spans] = await Promise.all([
+        invokeNative<OtlpStatus>("otlp_collector_status"),
+        invokeNative<OtlpSpan[]>("list_otlp_spans"),
+      ]);
+      setOtlpStatus(st);
+      setOtlpSpans(spans);
+    } catch {
+      // ignore poll error
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshOtlp();
+    const timer = setInterval(() => void refreshOtlp(), 3000);
+    return () => clearInterval(timer);
+  }, [refreshOtlp]);
+
+  const toggleOtlp = async () => {
+    if (!isTauri()) return toast.error("OTLP Collector requires DevHelper Desktop (Tauri).");
+    try {
+      if (otlpStatus.running) {
+        const st = await invokeNative<OtlpStatus>("stop_otlp_collector");
+        setOtlpStatus(st);
+        toast.info("Stopped local OTLP collector");
+      } else {
+        const st = await invokeNative<OtlpStatus>("start_otlp_collector", { port: Number(otlpPort) || 4318 });
+        setOtlpStatus(st);
+        toast.success(`OTLP collector listening on http://127.0.0.1:${st.port}/v1/traces`);
+      }
+      await refreshOtlp();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // All events across every session, captured OTLP spans, plus any pasted-and-parsed logs.
   const allEvents = useMemo(() => {
     const fromSessions: DebugEvent[] = sessions.flatMap((s) =>
       s.events.map((e) => ({ ...e, service: e.service })),
     );
+    const fromOtlp: DebugEvent[] = otlpSpans.map((sp, i) => ({
+      id: `otlp-${sp.span_id}-${i}`,
+      at: sp.start_ms || Date.now(),
+      source: "custom",
+      service: sp.service_name,
+      traceId: sp.trace_id,
+      correlationId: sp.trace_id,
+      status: sp.status_code === "ERROR" ? "error" : "ok",
+      title: `${sp.name}${sp.status_message ? ` — ${sp.status_message}` : ""}`,
+      durationMs: Math.round(sp.duration_ms),
+      payload: JSON.stringify(sp.attributes),
+    }));
     const fromPaste: DebugEvent[] = pasted.trim()
       ? parseLogEntries(pasted).map((p) => ({ ...p, id: synthId(), at: p.at ?? 0 }))
       : [];
-    return [...fromSessions, ...fromPaste];
-  }, [sessions, pasted]);
+    return [...fromOtlp, ...fromSessions, ...fromPaste];
+  }, [sessions, otlpSpans, pasted]);
 
   const matches = useMemo(() => {
     if (!id.trim()) return [];
@@ -171,6 +247,73 @@ export function TraceExplorer() {
       description="Enter a correlation / trace / request id and reconstruct its path across every captured source — timeline, service flow and failure point."
     >
       <div className="flex flex-col gap-4">
+        {/* Local OTLP HTTP/JSON Telemetry Collector Bar */}
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card/60 px-3 py-2 text-xs">
+          <Radio className={cn("size-4", otlpStatus.running ? "text-emerald-400 animate-pulse" : "text-muted-foreground")} />
+          <span className="font-semibold">Local OTLP Collector</span>
+          <Badge variant={otlpStatus.running ? "success" : "outline"} className="text-[10px]">
+            {otlpStatus.running ? `http://127.0.0.1:${otlpStatus.port}/v1/traces` : "Stopped"}
+          </Badge>
+          <Badge variant="secondary" className="text-[10px]">
+            {otlpStatus.span_count} span{otlpStatus.span_count === 1 ? "" : "s"}
+          </Badge>
+          {isTauri() && (
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <Input
+                value={otlpPort}
+                onChange={(e) => setOtlpPort(e.target.value)}
+                disabled={otlpStatus.running}
+                className="h-7 w-20 font-mono text-xs"
+              />
+              <Button size="sm" variant={otlpStatus.running ? "destructive" : "default"} className="h-7" onClick={() => void toggleOtlp()}>
+                {otlpStatus.running ? <Square className="size-3" /> : <Play className="size-3" />}
+                {otlpStatus.running ? "Stop OTLP" : "Start OTLP"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7"
+                onClick={async () => {
+                  const now = BigInt(Date.now()) * 1_000_000n;
+                  const traceId = `trace-${Math.random().toString(16).slice(2, 10)}`;
+                  const sample = JSON.stringify({
+                    resourceSpans: [
+                      {
+                        resource: { attributes: [{ key: "service.name", value: { stringValue: "api-gateway" } }] },
+                        scopeSpans: [{ spans: [{ traceId, spanId: "sp-1", name: "POST /checkout", startTimeUnixNano: String(now), endTimeUnixNano: String(now + 35_000_000n), status: { code: 1 } }] }],
+                      },
+                      {
+                        resource: { attributes: [{ key: "service.name", value: { stringValue: "payments-svc" } }] },
+                        scopeSpans: [{ spans: [{ traceId, spanId: "sp-2", parentSpanId: "sp-1", name: "ChargeCard", startTimeUnixNano: String(now + 40_000_000n), endTimeUnixNano: String(now + 185_000_000n), status: { code: 2, message: "502 Upstream timeout" } }] }],
+                      },
+                    ],
+                  });
+                  await invokeNative("ingest_otlp_json", { payload: sample });
+                  await refreshOtlp();
+                  setId(traceId);
+                  setRan(true);
+                  toast.success(`Ingested sample trace ${traceId}`);
+                }}
+              >
+                Sample Trace
+              </Button>
+              {otlpSpans.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7"
+                  onClick={async () => {
+                    await invokeNative("clear_otlp_spans");
+                    await refreshOtlp();
+                  }}
+                >
+                  <Trash2 className="size-3" />
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Search bar */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex min-w-64 flex-1 items-center gap-2 rounded-md border border-border px-2">

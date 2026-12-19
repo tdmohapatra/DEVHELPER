@@ -4,7 +4,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::File;
 use std::io::Read;
-use std::process::Command;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,7 +126,7 @@ $obj | ConvertTo-Json -Compress
         port = port
     );
 
-    let out = Command::new("powershell")
+    let out = super::hidden_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|e| format!("PowerShell execution failed: {e}"))?;
@@ -159,7 +158,7 @@ $obj | ConvertTo-Json -Compress
 
 #[cfg(not(target_os = "windows"))]
 fn inspect_tls_blocking(host: &str, port: u16) -> Result<TlsCertInfo, String> {
-    let out = Command::new("openssl")
+    let out = super::hidden_command("openssl")
         .args(["s_client", "-servername", host, "-connect", &format!("{host}:{port}"), "-brief"])
         .output()
         .map_err(|e| format!("openssl failed: {e}"))?;

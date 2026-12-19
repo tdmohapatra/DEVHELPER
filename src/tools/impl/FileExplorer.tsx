@@ -33,25 +33,29 @@ import {
   Database,
   Eraser,
   PenTool,
+  FolderOpen,
+  TerminalSquare,
+  ScrollText,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 
-interface FileEntry {
+interface WorkspaceEntry {
   name: string;
   path: string;
   is_dir: boolean;
   size: number;
-  modified: number;
+  modified_ms: number;
   extension?: string;
-  readonly: boolean;
+  is_hidden?: boolean;
+  is_sensitive?: boolean;
 }
 
-interface StackInfo {
-  languages: string[];
-  frameworks: string[];
-  package_managers: string[];
-  has_docker: boolean;
-  has_git: boolean;
+interface ProjectSummary {
+  root: string;
+  detected_stacks: string[];
+  config_files: string[];
+  sensitive_files: string[];
+  total_files_sampled: number;
 }
 
 const SENSITIVE_PATTERNS = [
@@ -89,15 +93,17 @@ export function FileExplorer() {
   const [historyIdx, setHistoryIdx] = useState<number>(0);
   const [editPathDirectly, setEditPathDirectly] = useState(false);
 
-  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [loading, setLoading] = useState(false);
-  const [stackInfo, setStackInfo] = useState<StackInfo | null>(null);
+  const [stackInfo, setStackInfo] = useState<ProjectSummary | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedFile, setSelectedFile] = useState<FileEntry | null>(null);
+  const [selectedFile, setSelectedFile] = useState<WorkspaceEntry | null>(null);
   const [fileContent, setFileContent] = useState<string>("");
   const [isEditing, setIsEditing] = useState(false);
   const [editContent, setEditContent] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<FileEntry | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WorkspaceEntry | null>(null);
+  const [renameTarget, setRenameTarget] = useState<WorkspaceEntry | null>(null);
+  const [renameText, setRenameText] = useState("");
   const [newFileModal, setNewFileModal] = useState(false);
   const [newFileName, setNewFileName] = useState("");
   const [isCreatingDir, setIsCreatingDir] = useState(false);
@@ -119,7 +125,7 @@ export function FileExplorer() {
     setIsEditing(false);
     try {
       if (isTauri()) {
-        const items = await invokeNative<FileEntry[]>("list_directory", { path: dirPath });
+        const items = await invokeNative<WorkspaceEntry[]>("list_dir_entries", { path: dirPath });
         setEntries(items);
         setCurrentPath(dirPath);
         setPathInput(dirPath);
@@ -135,7 +141,7 @@ export function FileExplorer() {
 
         // Detect project stack
         try {
-          const stack = await invokeNative<StackInfo>("detect_project_stack", { path: dirPath });
+          const stack = await invokeNative<ProjectSummary>("detect_project_meta", { root: dirPath });
           setStackInfo(stack);
         } catch {
           setStackInfo(null);
@@ -149,20 +155,20 @@ export function FileExplorer() {
           setHistoryIdx((prev) => prev + 1);
         }
         setEntries([
-          { name: "src", path: `${dirPath}/src`, is_dir: true, size: 0, modified: Date.now() / 1000, readonly: false },
-          { name: "src-tauri", path: `${dirPath}/src-tauri`, is_dir: true, size: 0, modified: Date.now() / 1000, readonly: false },
-          { name: "docs", path: `${dirPath}/docs`, is_dir: true, size: 0, modified: Date.now() / 1000, readonly: false },
-          { name: "package.json", path: `${dirPath}/package.json`, is_dir: false, size: 2150, modified: Date.now() / 1000, extension: "json", readonly: false },
-          { name: "tsconfig.json", path: `${dirPath}/tsconfig.json`, is_dir: false, size: 840, modified: Date.now() / 1000, extension: "json", readonly: false },
-          { name: ".env.example", path: `${dirPath}/.env.example`, is_dir: false, size: 512, modified: Date.now() / 1000, extension: "example", readonly: false },
-          { name: "README.md", path: `${dirPath}/README.md`, is_dir: false, size: 3410, modified: Date.now() / 1000, extension: "md", readonly: false },
+          { name: "src", path: `${dirPath}/src`, is_dir: true, size: 0, modified_ms: Date.now() },
+          { name: "src-tauri", path: `${dirPath}/src-tauri`, is_dir: true, size: 0, modified_ms: Date.now() },
+          { name: "docs", path: `${dirPath}/docs`, is_dir: true, size: 0, modified_ms: Date.now() },
+          { name: "package.json", path: `${dirPath}/package.json`, is_dir: false, size: 2150, modified_ms: Date.now(), extension: "json" },
+          { name: "tsconfig.json", path: `${dirPath}/tsconfig.json`, is_dir: false, size: 840, modified_ms: Date.now(), extension: "json" },
+          { name: ".env.example", path: `${dirPath}/.env.example`, is_dir: false, size: 512, modified_ms: Date.now(), extension: "example" },
+          { name: "README.md", path: `${dirPath}/README.md`, is_dir: false, size: 3410, modified_ms: Date.now(), extension: "md" },
         ]);
         setStackInfo({
-          languages: ["TypeScript", "Rust"],
-          frameworks: ["React", "Tauri", "Vite", "TailwindCSS"],
-          package_managers: ["npm", "cargo"],
-          has_docker: true,
-          has_git: true,
+          root: dirPath,
+          detected_stacks: ["TypeScript", "React", "Rust", "Tauri", "Vite"],
+          config_files: ["package.json", "Cargo.toml"],
+          sensitive_files: [],
+          total_files_sampled: 7,
         });
       }
     } catch (err) {
@@ -176,12 +182,12 @@ export function FileExplorer() {
     void loadDirectory(currentPath, false);
   }, [loadDirectory]);
 
-  const openFile = async (entry: FileEntry) => {
+  const openFile = async (entry: WorkspaceEntry) => {
     setSelectedFile(entry);
     setIsEditing(false);
     if (isTauri()) {
       try {
-        const content = await invokeNative<string>("read_file_content", {
+        const content = await invokeNative<string>("read_text_file", {
           path: entry.path,
           maxBytes: 250000,
         });
@@ -203,7 +209,7 @@ export function FileExplorer() {
     if (!selectedFile) return;
     try {
       if (isTauri()) {
-        await invokeNative("write_file_content", {
+        await invokeNative("fs_write_text_file", {
           path: selectedFile.path,
           content: editContent,
         });
@@ -220,14 +226,39 @@ export function FileExplorer() {
     if (!deleteTarget) return;
     try {
       if (isTauri()) {
-        await invokeNative("delete_file_or_dir", {
+        await invokeNative("fs_delete_path", {
           path: deleteTarget.path,
           confirmed: true,
         });
       }
+      if (selectedFile?.path === deleteTarget.path) {
+        setSelectedFile(null);
+        setFileContent("");
+      }
       toast.success(`${deleteTarget.name} removed.`);
       setDeleteTarget(null);
-      void loadDirectory(currentPath);
+      void loadDirectory(currentPath, false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRename = async () => {
+    if (!renameTarget || !renameText.trim()) return;
+    const sep = renameTarget.path.includes("\\") ? "\\" : "/";
+    const parent = renameTarget.path.split(/[\\/]/).slice(0, -1).join(sep);
+    const nextPath = `${parent}${sep}${renameText.trim()}`;
+    try {
+      if (isTauri()) {
+        await invokeNative("fs_rename_path", {
+          oldPath: renameTarget.path,
+          newPath: nextPath,
+        });
+      }
+      toast.success(`Renamed to ${renameText.trim()}`);
+      setRenameTarget(null);
+      setRenameText("");
+      void loadDirectory(currentPath, false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -235,16 +266,14 @@ export function FileExplorer() {
 
   const handleCreateNew = async () => {
     if (!newFileName.trim()) return;
-    const targetPath = `${currentPath}\\${newFileName.trim()}`;
+    const sep = currentPath.includes("\\") ? "\\" : "/";
+    const targetPath = `${currentPath}${sep}${newFileName.trim()}`;
     try {
       if (isTauri()) {
         if (isCreatingDir) {
-          await invokeNative("write_file_content", {
-            path: `${targetPath}\\.keep`,
-            content: "",
-          });
+          await invokeNative("fs_create_dir", { path: targetPath });
         } else {
-          await invokeNative("write_file_content", {
+          await invokeNative("fs_write_text_file", {
             path: targetPath,
             content: "",
           });
@@ -253,7 +282,17 @@ export function FileExplorer() {
       toast.success(`${newFileName} created successfully.`);
       setNewFileModal(false);
       setNewFileName("");
-      void loadDirectory(currentPath);
+      void loadDirectory(currentPath, false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const browseFolder = async () => {
+    if (!isTauri()) return;
+    try {
+      const picked = await invokeNative<string | null>("pick_folder", { title: "Open Workspace Folder" });
+      if (picked) void loadDirectory(picked, true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -295,8 +334,18 @@ export function FileExplorer() {
   };
 
   const handleCleanWorkspace = () => {
-    openTool("artifact-cleaner");
-    toast.info("Navigated to Workspace Artifact Cleaner");
+    openTool("workspace-cleaner");
+    toast.info("Navigated to Build Artifact Cleaner");
+  };
+
+  const handleOpenInTerminal = () => {
+    dispatchHandoff({ kind: "open-terminal", cwd: currentPath });
+    openTool("terminal");
+  };
+
+  const handleOpenInLogs = (targetPath: string, isDir = false) => {
+    dispatchHandoff({ kind: "open-log", path: targetPath, isDir });
+    openTool("log-viewer");
   };
 
   const handleInspectDb = () => {
@@ -307,8 +356,8 @@ export function FileExplorer() {
         sourceName: selectedFile?.name || "Schema.sql",
       });
     }
-    openTool("database-studio");
-    toast.success("Opened Database Studio");
+    openTool("database-toolkit");
+    toast.success("Opened Database Toolkit");
   };
 
   const handleCopyPath = (p: string) => {
@@ -369,7 +418,7 @@ export function FileExplorer() {
     void loadDirectory(target, true);
   };
 
-  const filteredEntries = entries.filter((e: FileEntry) =>
+  const filteredEntries = entries.filter((e: WorkspaceEntry) =>
     e.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
@@ -385,18 +434,13 @@ export function FileExplorer() {
           <div className="flex items-center gap-2">
             <Cpu className="h-4 w-4 text-primary" />
             <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Environment:
+              Stack:
             </span>
-            {stackInfo ? (
+            {stackInfo && stackInfo.detected_stacks.length > 0 ? (
               <div className="flex flex-wrap gap-1">
-                {stackInfo.languages.map((l: string) => (
-                  <Badge key={l} variant="outline" className="text-[11px] bg-primary/5 text-primary border-primary/20">
-                    {l}
-                  </Badge>
-                ))}
-                {stackInfo.frameworks.map((f: string) => (
-                  <Badge key={f} variant="secondary" className="text-[11px]">
-                    {f}
+                {stackInfo.detected_stacks.map((s: string) => (
+                  <Badge key={s} variant="outline" className="text-[11px] bg-primary/5 text-primary border-primary/20">
+                    {s}
                   </Badge>
                 ))}
               </div>
@@ -406,7 +450,25 @@ export function FileExplorer() {
           </div>
 
           {/* DevHelper Direct Tool Utilization Actions */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={handleOpenInTerminal}
+              title="Open current directory in Terminal"
+            >
+              <TerminalSquare className="mr-1 h-3.5 w-3.5 text-sky-400" /> Terminal
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => handleOpenInLogs(currentPath, true)}
+              title="Scan logs in current folder"
+            >
+              <ScrollText className="mr-1 h-3.5 w-3.5 text-orange-400" /> Logs
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -421,9 +483,9 @@ export function FileExplorer() {
               size="sm"
               className="h-7 text-xs"
               onClick={handleCleanWorkspace}
-              title="Open Workspace Cleaner"
+              title="Open Build Artifact Cleaner"
             >
-              <Eraser className="mr-1 h-3.5 w-3.5 text-amber-500" /> Workspace Cleaner
+              <Eraser className="mr-1 h-3.5 w-3.5 text-amber-500" /> Cleaner
             </Button>
             {selectedFile && (
               <Button
@@ -544,7 +606,18 @@ export function FileExplorer() {
             </Button>
           </div>
 
-          {/* Create File / Folder Actions */}
+          {/* Create File / Folder / Browse Actions */}
+          {isTauri() && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => void browseFolder()}
+              title="Browse folder using OS picker"
+            >
+              <FolderOpen className="mr-1 h-3.5 w-3.5" /> Browse
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -611,8 +684,8 @@ export function FileExplorer() {
                   No files found matching criteria
                 </div>
               ) : (
-                filteredEntries.map((entry: FileEntry) => {
-                  const sensitive = isSensitive(entry.name);
+                filteredEntries.map((entry: WorkspaceEntry) => {
+                  const sensitive = entry.is_sensitive || isSensitive(entry.name);
                   const isSelected = selectedFile?.path === entry.path;
                   return (
                     <div
@@ -654,6 +727,20 @@ export function FileExplorer() {
                             {formatBytes(entry.size)}
                           </span>
                         )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenameTarget(entry);
+                            setRenameText(entry.name);
+                          }}
+                          className={`opacity-0 group-hover:opacity-100 p-1 hover:text-primary transition-opacity ${
+                            isSelected ? "text-primary-foreground" : "text-muted-foreground"
+                          }`}
+                          title="Rename item"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -714,6 +801,17 @@ export function FileExplorer() {
                     >
                       <Code2 className="mr-1 h-3.5 w-3.5" /> Diff
                     </Button>
+                    {selectedFile.extension && ["log", "txt", "out", "err"].includes(selectedFile.extension.toLowerCase()) && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() => handleOpenInLogs(selectedFile.path, false)}
+                        title="Open in Log Viewer"
+                      >
+                        <ScrollText className="mr-1 h-3.5 w-3.5 text-orange-400" /> Log Viewer
+                      </Button>
+                    )}
                     {selectedFile.extension && ["sql", "sqlite", "db"].includes(selectedFile.extension.toLowerCase()) && (
                       <Button
                         variant="ghost"
@@ -788,6 +886,27 @@ export function FileExplorer() {
             onConfirm={handleDelete}
             onCancel={() => setDeleteTarget(null)}
           />
+        )}
+
+        {/* Rename Dialog */}
+        {renameTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-xl">
+              <h3 className="text-sm font-semibold mb-2">Rename {renameTarget.is_dir ? "Folder" : "File"}</h3>
+              <p className="text-xs text-muted-foreground mb-4">Rename "{renameTarget.name}"</p>
+              <Input
+                autoFocus
+                value={renameText}
+                onChange={(e) => setRenameText(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleRename()}
+                className="text-xs mb-4"
+              />
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setRenameTarget(null)}>Cancel</Button>
+                <Button size="sm" onClick={() => void handleRename()}>Rename</Button>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Create File / Folder Dialog */}

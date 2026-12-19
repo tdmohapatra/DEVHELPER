@@ -68,9 +68,7 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn find_pid_for_port(port: u16) -> Result<Option<u32>, String> {
-    use std::process::Command;
-
-    let output = Command::new("netstat")
+    let output = super::hidden_command("netstat")
         .args(["-ano", "-p", "TCP"])
         .output()
         .map_err(|e| format!("Failed to run netstat: {e}"))?;

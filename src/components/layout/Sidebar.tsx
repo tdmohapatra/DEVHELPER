@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Wrench, Star, History, Settings, PanelLeftClose, PanelLeftOpen, ChevronRight, Search, X } from "lucide-react";
+import { Wrench, Star, History, Settings, PanelLeftClose, PanelLeftOpen, ChevronRight, Search, X, Volume2, VolumeX } from "lucide-react";
 import { CATEGORIES } from "@/tools/types";
 import { CATEGORY_ICONS } from "@/tools/categoryIcons";
 import { CATEGORY_COLORS } from "@/tools/categoryColors";
 import { toolsByCategory, TOOLS } from "@/tools/registry";
 import { useAppStore, type View } from "@/stores/useAppStore";
+import { ToolHoverTrigger } from "@/components/ToolHoverInfo";
+import { playSound, useSoundStore } from "@/lib/sound";
 import { cn } from "@/lib/utils";
 import type { Tool } from "@/tools/types";
 
@@ -27,6 +29,8 @@ export function Sidebar() {
   const openGroups = useAppStore((s) => s.openGroups);
   const toggleGroup = useAppStore((s) => s.toggleGroup);
   const setGroupOpen = useAppStore((s) => s.setGroupOpen);
+  const hoverEnabled = useSoundStore((s) => s.hoverEnabled);
+  const setSound = useSoundStore((s) => s.set);
 
   const [filter, setFilter] = useState("");
   const isView = (v: View["kind"]) => view.kind === v;
@@ -131,6 +135,7 @@ export function Sidebar() {
                   <div key={cat.id}>
                     <button
                       onClick={() => toggleGroup(cat.id)}
+                      onMouseEnter={() => playSound("hover")}
                       aria-expanded={open}
                       className={cn(
                         "flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs transition-colors hover:bg-secondary/70",
@@ -140,7 +145,7 @@ export function Sidebar() {
                       <ChevronRight className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
                       <Icon className={cn("size-3.5 shrink-0", color.text)} />
                       <span className="truncate font-medium">{cat.label}</span>
-                      {holdsActive && !open && <span className={cn("size-1.5 shrink-0 rounded-full", color.text.replace("text-", "bg-"))} />}
+                      {holdsActive && !open && <span className={cn("size-1.5 shrink-0 rounded-full", color.bgSolid)} />}
                       <span className="ml-auto shrink-0 text-[10px] opacity-60">{tools.length}</span>
                     </button>
                     {open &&
@@ -162,6 +167,17 @@ export function Sidebar() {
         </IconRow>
         <IconRow active={isView("recent")} onClick={() => openView({ kind: "recent" })} title="Recent">
           <History className="size-4" />
+        </IconRow>
+        <IconRow
+          active={false}
+          onClick={() => {
+            const next = !hoverEnabled;
+            setSound({ hoverEnabled: next });
+            if (next) playSound("hover");
+          }}
+          title={hoverEnabled ? "Mute menu hover sound" : "Enable menu hover sound"}
+        >
+          {hoverEnabled ? <Volume2 className="size-4" /> : <VolumeX className="size-4 opacity-60" />}
         </IconRow>
         <IconRow active={isView("settings")} onClick={() => openView({ kind: "settings" })} title="Settings">
           <Settings className="size-4" />
@@ -218,6 +234,7 @@ function Rail({ groups, activeToolId, onOpenTool, onExpand, onOpenView, isView }
 
       <button
         onClick={() => onOpenView({ kind: "dashboard" })}
+        onMouseEnter={() => playSound("hover")}
         title="Dashboard"
         aria-label="Dashboard"
         className={cn(
@@ -237,6 +254,7 @@ function Rail({ groups, activeToolId, onOpenTool, onExpand, onOpenView, isView }
             <button
               key={cat.id}
               onClick={() => setFlyout(flyout === cat.id ? null : cat.id)}
+              onMouseEnter={() => playSound("hover")}
               title={`${cat.label} (${tools.length})`}
               aria-label={cat.label}
               aria-expanded={flyout === cat.id}
@@ -247,7 +265,7 @@ function Rail({ groups, activeToolId, onOpenTool, onExpand, onOpenView, isView }
               )}
             >
               <Icon className="size-4" />
-              {holdsActive && <span className={cn("absolute right-0.5 top-0.5 size-1.5 rounded-full", color.text.replace("text-", "bg-"))} />}
+              {holdsActive && <span className={cn("absolute right-0.5 top-0.5 size-1.5 rounded-full", color.bgSolid)} />}
             </button>
           );
         })}
@@ -271,17 +289,18 @@ function Rail({ groups, activeToolId, onOpenTool, onExpand, onOpenView, isView }
             {openGroup.cat.label}
           </div>
           {openGroup.tools.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => { onOpenTool(t.id); setFlyout(null); }}
-              className={cn(
-                "flex w-full items-center gap-2 px-2 py-1 text-left text-xs",
-                activeToolId === t.id ? "bg-primary/15 text-primary" : "text-foreground/80 hover:bg-secondary",
-              )}
-            >
-              <t.icon className="size-3.5 shrink-0" />
-              <span className="truncate">{t.name}</span>
-            </button>
+            <ToolHoverTrigger key={t.id} tool={t} side="right">
+              <button
+                onClick={() => { onOpenTool(t.id); setFlyout(null); }}
+                className={cn(
+                  "flex w-full items-center gap-2 px-2 py-1 text-left text-xs",
+                  activeToolId === t.id ? "bg-primary/15 text-primary" : "text-foreground/80 hover:bg-secondary",
+                )}
+              >
+                <t.icon className="size-3.5 shrink-0" />
+                <span className="truncate">{t.name}</span>
+              </button>
+            </ToolHoverTrigger>
           ))}
         </div>
       )}
@@ -298,22 +317,23 @@ function ToolRow({ tool, active, onClick, indent, showCategory }: {
 }) {
   const color = CATEGORY_COLORS[tool.category];
   return (
-    <button
-      onClick={onClick}
-      aria-current={active ? "page" : undefined}
-      title={tool.description}
-      className={cn(
-        "relative flex w-full items-center gap-2 rounded-md py-1 pr-1.5 text-left text-[13px] transition-colors",
-        indent ? "pl-6" : "pl-1.5",
-        active ? cn(color.bg, color.text, "font-medium") : "text-foreground/75 hover:bg-secondary hover:text-foreground",
-      )}
-    >
-      <tool.icon className="size-3.5 shrink-0" />
-      <span className="truncate">{tool.name}</span>
-      {showCategory && (
-        <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{CATEGORIES.find((c) => c.id === tool.category)?.label}</span>
-      )}
-    </button>
+    <ToolHoverTrigger tool={tool} side="right">
+      <button
+        onClick={onClick}
+        aria-current={active ? "page" : undefined}
+        className={cn(
+          "relative flex w-full items-center gap-2 rounded-md py-1 pr-1.5 text-left text-[13px] transition-colors",
+          indent ? "pl-6" : "pl-1.5",
+          active ? cn(color.bg, color.text, "font-medium") : "text-foreground/75 hover:bg-secondary hover:text-foreground",
+        )}
+      >
+        <tool.icon className="size-3.5 shrink-0" />
+        <span className="truncate">{tool.name}</span>
+        {showCategory && (
+          <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{CATEGORIES.find((c) => c.id === tool.category)?.label}</span>
+        )}
+      </button>
+    </ToolHoverTrigger>
   );
 }
 
@@ -321,6 +341,7 @@ function NavRow({ active, onClick, icon, label }: { active: boolean; onClick: ()
   return (
     <button
       onClick={onClick}
+      onMouseEnter={() => playSound("hover")}
       aria-current={active ? "page" : undefined}
       className={cn(
         "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] transition-colors",
@@ -337,6 +358,7 @@ function IconRow({ active, onClick, title, children }: { active: boolean; onClic
   return (
     <button
       onClick={onClick}
+      onMouseEnter={() => playSound("hover")}
       title={title}
       aria-label={title}
       className={cn(

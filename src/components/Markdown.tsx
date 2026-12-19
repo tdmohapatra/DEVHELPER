@@ -233,16 +233,24 @@ function CodeFenceBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
-/** Safe visual renderer for Mermaid-style flowcharts/diagrams + raw source toggle. */
+/** Safe visual SVG renderer for Mermaid-style flowcharts/diagrams + raw source toggle. */
 function MermaidDiagramBlock({ code }: { code: string }) {
   const [showRaw, setShowRaw] = useState(false);
   const edges = parseMermaidEdges(code);
+  const nodes = [...new Set(edges.flatMap((e) => [e.from, e.to]))];
+  const cols = Math.min(3, Math.max(1, nodes.length));
+  const positions = new Map<string, { x: number; y: number }>();
+  nodes.forEach((n, idx) => {
+    positions.set(n, { x: 24 + (idx % cols) * 210, y: 24 + Math.floor(idx / cols) * 92 });
+  });
+  const svgW = Math.max(440, cols * 210 + 24);
+  const svgH = Math.max(130, Math.ceil(Math.max(1, nodes.length) / cols) * 92 + 24);
 
   return (
     <div className="my-2.5 overflow-hidden rounded-lg border border-border bg-card">
       <div className="flex items-center justify-between border-b border-border bg-secondary/50 px-3 py-1.5 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1.5 font-medium">
-          <GitBranch className="size-3.5 text-primary" /> Architecture / Flow Diagram
+          <GitBranch className="size-3.5 text-primary" /> Architecture / Flow Diagram ({nodes.length} nodes)
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -256,22 +264,46 @@ function MermaidDiagramBlock({ code }: { code: string }) {
         </div>
       </div>
       {!showRaw && edges.length > 0 ? (
-        <div className="flex flex-col gap-2 p-3">
-          {edges.map((e, idx) => (
-            <div key={idx} className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded-md border border-primary/30 bg-primary/10 px-2.5 py-1 font-medium text-foreground">
-                {e.from}
-              </span>
-              <span className="flex items-center gap-1 text-muted-foreground">
-                <span className="h-px w-4 bg-border" />
-                {e.label && <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px]">{e.label}</span>}
-                <span>→</span>
-              </span>
-              <span className="rounded-md border border-border bg-secondary/60 px-2.5 py-1 font-medium text-foreground">
-                {e.to}
-              </span>
-            </div>
-          ))}
+        <div className="overflow-x-auto bg-background/40 p-2">
+          <svg width={svgW} height={svgH} className="block">
+            <defs>
+              <marker id="md-mermaid-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                <polygon points="0 0, 8 3, 0 6" fill="currentColor" className="text-primary" />
+              </marker>
+            </defs>
+            {edges.map((e, idx) => {
+              const a = positions.get(e.from);
+              const b = positions.get(e.to);
+              if (!a || !b) return null;
+              const x1 = a.x + 85;
+              const y1 = a.y + 22;
+              const x2 = b.x + 85;
+              const y2 = b.y + 22;
+              const mx = (x1 + x2) / 2;
+              const my = (y1 + y2) / 2;
+              return (
+                <g key={idx}>
+                  <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="currentColor" strokeWidth={1.5} className="text-primary/60" markerEnd="url(#md-mermaid-arrow)" />
+                  {e.label && (
+                    <text x={mx} y={my - 4} textAnchor="middle" className="fill-muted-foreground text-[10px]">
+                      {e.label.slice(0, 24)}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+            {nodes.map((n) => {
+              const p = positions.get(n)!;
+              return (
+                <g key={n} transform={`translate(${p.x}, ${p.y})`}>
+                  <rect width={170} height={44} rx={8} className="fill-card stroke-primary/50" strokeWidth={1.5} />
+                  <text x={85} y={26} textAnchor="middle" className="fill-foreground text-[11px] font-medium">
+                    {n.length > 22 ? `${n.slice(0, 20)}…` : n}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
         </div>
       ) : (
         <pre className="mono overflow-x-auto p-3 text-xs text-muted-foreground">{code}</pre>

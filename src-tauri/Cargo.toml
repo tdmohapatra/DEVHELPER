@@ -25,6 +25,8 @@ tokio-postgres = "0.7"
 rusqlite = { version = "0.32", features = ["bundled"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["compat"] }
+native-tls = "0.2"
+tokio-native-tls = "0.3"
 # native-tls => Windows SChannel: far more compatible with local SQL Server than rustls.
 # winauth => Windows integrated (SSPI) authentication.
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "native-tls", "winauth", "chrono", "rust_decimal"] }

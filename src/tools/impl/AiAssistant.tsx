@@ -20,7 +20,9 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  ShieldAlert,
 } from "lucide-react";
+import { detectPotentialSecrets, redactPromptSecrets } from "@/lib/secrets";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -106,6 +108,7 @@ export function AiAssistant() {
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<AiConversation | null>(null);
+  const [secretBypass, setSecretBypass] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -140,6 +143,22 @@ export function AiAssistant() {
 
   const activePreset = PRESETS.find((p) => p.id === (activeChat?.presetId ?? "general")) ?? PRESETS[0];
   const activeProject = profiles.find((p) => p.id === activeChat?.projectId);
+  const chatProvider: AiProvider = activeChat?.provider ?? ai.provider;
+  const chatModel: string = activeChat?.model || (
+    chatProvider === "ollama" ? ai.ollamaModel :
+    chatProvider === "openai" ? ai.openaiModel :
+    chatProvider === "anthropic" ? ai.anthropicModel :
+    chatProvider === "gemini" ? ai.geminiModel :
+    chatProvider === "groq" ? ai.groqModel :
+    chatProvider === "deepseek" ? ai.deepseekModel :
+    chatProvider === "openrouter" ? ai.openrouterModel : ai.mistralModel
+  );
+
+  const estimatedTokens = useMemo(() => {
+    const msgChars = (activeChat?.messages ?? []).reduce((sum, m) => sum + m.content.length, 0);
+    const totalChars = activePreset.prompt.length + msgChars + input.length + (attachedFile?.content.slice(0, 24000).length ?? 0);
+    return Math.ceil(totalChars / 4);
+  }, [activeChat?.messages, activePreset.prompt, input.length, attachedFile]);
 
   const buildSystemPrompt = () => {
     const parts = [activePreset.prompt];
@@ -159,15 +178,15 @@ export function AiAssistant() {
     const assistantMsgId = ai.addMessage(chatId, {
       role: "assistant",
       content: "",
-      model: ai.activeModel(),
-      provider: ai.provider,
+      model: chatModel,
+      provider: chatProvider,
     });
 
     try {
       const full = await aiStreamChat(
         historyForApi,
         (partial) => ai.updateMessage(chatId, assistantMsgId, partial),
-        { signal: ac.signal },
+        { signal: ac.signal, provider: chatProvider, model: chatModel },
       );
       if (!full.trim()) {
         ai.updateMessage(chatId, assistantMsgId, "_(Empty response returned by model)_");
@@ -194,10 +213,22 @@ export function AiAssistant() {
     }
   };
 
-  const send = async (overrideText?: string) => {
+  const detectedSecrets = useMemo(() => {
+    if (chatProvider === "ollama") return [];
+    const combined = `${input}\n${attachedFile?.content.slice(0, 24000) ?? ""}`;
+    return detectPotentialSecrets(combined);
+  }, [chatProvider, input, attachedFile]);
+
+  const send = async (overrideText?: string, forceAllowSecrets = false) => {
     if (streaming) return;
     const raw = (overrideText ?? input).trim();
     if (!raw && !attachedFile) return;
+
+    if (!overrideText && !forceAllowSecrets && !secretBypass && detectedSecrets.length > 0) {
+      toast.error(`Potential secrets detected (${detectedSecrets[0]}). Redact before sending to cloud AI or click "Send As-Is".`);
+      return;
+    }
+    setSecretBypass(false);
 
     const chatId = activeChat?.id ?? ai.newChat("general", "New Chat");
     const composed = attachedFile
@@ -419,10 +450,18 @@ export function AiAssistant() {
               </select>
             </label>
             <div className="ml-auto flex items-center gap-2">
+              <Badge variant={estimatedTokens > 24000 ? "warning" : "outline"} className="text-[10px]" title="Approximate prompt + history context tokens">
+                ~{estimatedTokens.toLocaleString()} tok{estimatedTokens > 24000 ? " (high context)" : ""}
+              </Badge>
               <select
-                value={ai.provider}
-                onChange={(e) => ai.set({ provider: e.target.value as AiProvider })}
+                value={chatProvider}
+                onChange={(e) => {
+                  const p = e.target.value as AiProvider;
+                  ai.set({ provider: p });
+                  if (activeChat) ai.setChatContext(activeChat.id, { provider: p, model: undefined });
+                }}
                 className="h-7 rounded-md border border-input bg-transparent px-2 text-xs"
+                title="Provider for this chat"
               >
                 <option value="ollama">Ollama (Local)</option>
                 <option value="groq">Groq (Ultra-Fast)</option>
@@ -432,6 +471,21 @@ export function AiAssistant() {
                 <option value="gemini">Google Gemini</option>
                 <option value="openrouter">OpenRouter</option>
                 <option value="mistral">Mistral AI</option>
+              </select>
+              <select
+                value={chatModel}
+                onChange={(e) => {
+                  if (activeChat) ai.setChatContext(activeChat.id, { provider: chatProvider, model: e.target.value });
+                }}
+                className="h-7 max-w-44 rounded-md border border-input bg-transparent px-2 text-xs font-mono"
+                title="Model override for this chat"
+              >
+                {![chatModel, ...AI_PROVIDER_MODELS[chatProvider]].includes(chatModel) && (
+                  <option value={chatModel}>{chatModel}</option>
+                )}
+                {[...new Set([chatModel, ...AI_PROVIDER_MODELS[chatProvider]])].map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
               </select>
             </div>
           </div>
@@ -617,6 +671,38 @@ export function AiAssistant() {
           {/* Composer */}
           <div className="border-t border-border bg-background/80 p-3">
             <div className="mx-auto flex max-w-4xl flex-col gap-2">
+              {detectedSecrets.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-1.5 text-xs">
+                  <ShieldAlert className="size-4 shrink-0 text-warning" />
+                  <span>
+                    Detected potential secret ({detectedSecrets.join(", ")}) before sending to <strong>{chatProvider}</strong>.
+                  </span>
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => {
+                        setInput((v) => redactPromptSecrets(v));
+                        if (attachedFile) {
+                          setAttachedFile({ ...attachedFile, content: redactPromptSecrets(attachedFile.content) });
+                        }
+                        toast.success("Redacted secrets from prompt");
+                      }}
+                    >
+                      Redact Secrets
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px] text-warning"
+                      onClick={() => void send(undefined, true)}
+                    >
+                      Send As-Is
+                    </Button>
+                  </div>
+                </div>
+              )}
               {attachedFile && (
                 <div className="flex items-center gap-2 rounded-md border border-border bg-secondary/40 px-2.5 py-1 text-xs">
                   <FileCode2 className="size-3.5 text-primary" />

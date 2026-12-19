@@ -328,6 +328,24 @@ export function SecurityToolkit() {
               {isTauri() && (
                 <>
                   <Input className="max-w-md font-mono text-xs" value={filePath} onChange={(e) => setFilePath(e.target.value)} placeholder="C:\path\to\installer.exe" />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      try {
+                        const picked = await invokeNative<string | null>("pick_file", { title: "Select file to hash" });
+                        if (picked) {
+                          setFilePath(picked);
+                          const r = await invokeNative<{ sha256: string; sha512: string; sizeBytes: number }>("file_checksum", { path: picked });
+                          setFileHashes(r);
+                        }
+                      } catch (e) {
+                        toast.error((e as Error).message);
+                      }
+                    }}
+                  >
+                    Browse…
+                  </Button>
                   <Button size="sm" variant="outline" onClick={checkNativeFile}>Hash Local Path</Button>
                 </>
               )}

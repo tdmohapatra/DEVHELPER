@@ -11,6 +11,25 @@ export type View =
   | { kind: "settings" }
   | { kind: "tool"; toolId: string };
 
+const DEFAULT_JUMPS = [
+  "ai-assistant",
+  "terminal",
+  "database-toolkit",
+  "api-tester",
+  "file-explorer",
+  "log-viewer",
+  "nginx-studio",
+  "security-toolkit",
+  "json-formatter",
+  "learn-hub",
+];
+
+interface DashboardSections {
+  favorites: boolean;
+  recent: boolean;
+  quick: boolean;
+}
+
 interface AppState {
   theme: Theme;
   favorites: string[];
@@ -27,6 +46,10 @@ interface AppState {
   openGroups: string[];
   /** Activity log dock: hidden entirely, collapsed to its status bar, or open. */
   logDock: "hidden" | "bar" | "open";
+  dashboardSections: DashboardSections;
+  pinnedJumps: string[];
+  customShortcuts: Record<string, string>;
+  splitToolId: string | null;
 
   toggleTheme: () => void;
   setTheme: (t: Theme) => void;
@@ -40,6 +63,12 @@ interface AppState {
   setLogDock: (state: AppState["logDock"]) => void;
   /** Open the dock if it is not already, otherwise collapse it back to the bar. */
   toggleLogDock: () => void;
+  setDashboardSection: (key: keyof DashboardSections, visible: boolean) => void;
+  togglePinnedJump: (toolId: string) => void;
+  resetDashboardLayout: () => void;
+  setCustomShortcut: (toolId: string, combo: string | null) => void;
+  resetShortcuts: () => void;
+  setSplitTool: (toolId: string | null) => void;
 }
 
 const RECENT_LIMIT = 12;
@@ -78,6 +107,10 @@ export const useAppStore = create<AppState>()(
       sidebarCollapsed: false,
       openGroups: [],
       logDock: "bar",
+      dashboardSections: { favorites: true, recent: true, quick: true },
+      pinnedJumps: DEFAULT_JUMPS,
+      customShortcuts: {},
+      splitToolId: null,
 
       toggleTheme: () => {
         const next = get().theme === "dark" ? "light" : "dark";
@@ -120,6 +153,28 @@ export const useAppStore = create<AppState>()(
         })),
       setLogDock: (logDock) => set({ logDock }),
       toggleLogDock: () => set((s) => ({ logDock: s.logDock === "open" ? "bar" : "open" })),
+      setDashboardSection: (key, visible) =>
+        set((s) => ({ dashboardSections: { ...s.dashboardSections, [key]: visible } })),
+      togglePinnedJump: (toolId) =>
+        set((s) => ({
+          pinnedJumps: s.pinnedJumps.includes(toolId)
+            ? s.pinnedJumps.filter((id) => id !== toolId)
+            : [...s.pinnedJumps, toolId],
+        })),
+      resetDashboardLayout: () =>
+        set({
+          dashboardSections: { favorites: true, recent: true, quick: true },
+          pinnedJumps: DEFAULT_JUMPS,
+        }),
+      setCustomShortcut: (toolId, combo) =>
+        set((s) => {
+          const next = { ...s.customShortcuts };
+          if (combo) next[toolId] = combo;
+          else next[toolId] = "";
+          return { customShortcuts: next };
+        }),
+      resetShortcuts: () => set({ customShortcuts: {} }),
+      setSplitTool: (splitToolId) => set({ splitToolId }),
     }),
     {
       name: "devhelper-app",
@@ -130,6 +185,9 @@ export const useAppStore = create<AppState>()(
         sidebarCollapsed: s.sidebarCollapsed,
         openGroups: s.openGroups,
         logDock: s.logDock,
+        dashboardSections: s.dashboardSections,
+        pinnedJumps: s.pinnedJumps,
+        customShortcuts: s.customShortcuts,
       }),
       onRehydrateStorage: () => (state) => {
         // Apply persisted theme to the <html> element on load.

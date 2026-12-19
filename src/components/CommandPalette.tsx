@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { Search, Star, History, CornerDownLeft, LayoutDashboard, Settings as SettingsIcon, Moon, Sun, Hash, ArrowUp, ArrowDown } from "lucide-react";
+import { Search, Star, History, CornerDownLeft, LayoutDashboard, Settings as SettingsIcon, Moon, Sun, Hash, ArrowUp, ArrowDown, Zap } from "lucide-react";
 import { TOOLS } from "@/tools/registry";
 import { CATEGORY_COLORS } from "@/tools/categoryColors";
 import { useAppStore } from "@/stores/useAppStore";
@@ -34,6 +34,104 @@ function highlight(text: string, positions: number[]): ReactNode {
   );
 }
 
+function evaluateSpotlightInline(raw: string, openTool: (id: string) => void, onClose: () => void): Command | null {
+  const s = raw.trim();
+  if (!s) return null;
+
+  // Inline JWT decode
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(s)) {
+    try {
+      const b64 = s.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      const json = atob(b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "="));
+      return {
+        id: "inline-jwt",
+        name: `JWT Claims: ${json.slice(0, 70)}…`,
+        description: "Press Enter to copy decoded claims JSON",
+        icon: Zap,
+        group: "Action",
+        score: 9999,
+        positions: [],
+        run: async () => {
+          await copyToClipboard(json);
+          toast.success("Copied decoded JWT claims");
+          onClose();
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Inline Unix timestamp converter
+  if (/^\d{10}(\d{3})?$/.test(s)) {
+    const ms = s.length === 10 ? Number(s) * 1000 : Number(s);
+    const iso = new Date(ms).toISOString();
+    const local = new Date(ms).toLocaleString();
+    return {
+      id: "inline-epoch",
+      name: `Epoch → ${iso}`,
+      description: `Local: ${local} (Enter to copy ISO UTC)`,
+      icon: Zap,
+      group: "Action",
+      score: 9999,
+      positions: [],
+      run: async () => {
+        await copyToClipboard(iso);
+        toast.success(`Copied ${iso}`);
+        onClose();
+      },
+    };
+  }
+
+  // Port shortcut ":8080"
+  const portM = s.match(/^:?(\d{2,5})$/);
+  if (portM && Number(portM[1]) > 0 && Number(portM[1]) <= 65535 && s.startsWith(":")) {
+    return {
+      id: "inline-port",
+      name: `Inspect Port ${portM[1]} in Port Checker`,
+      description: "Find and manage process listening on TCP port",
+      icon: Zap,
+      group: "Action",
+      score: 9999,
+      positions: [],
+      run: () => {
+        openTool("port-checker");
+        onClose();
+      },
+    };
+  }
+
+  // Safe arithmetic "= 1024 * 64"
+  if (s.startsWith("=")) {
+    const expr = s.slice(1).trim();
+    if (/^[0-9+\-*/().\s]+$/.test(expr)) {
+      try {
+        const val = Function(`"use strict"; return (${expr});`)() as unknown;
+        if (typeof val === "number" && Number.isFinite(val)) {
+          return {
+            id: "inline-math",
+            name: `${expr} = ${val}`,
+            description: "Press Enter to copy evaluated result",
+            icon: Zap,
+            group: "Action",
+            score: 9999,
+            positions: [],
+            run: async () => {
+              await copyToClipboard(String(val));
+              toast.success(`Copied ${val}`);
+              onClose();
+            },
+          };
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  return null;
+}
+
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -45,6 +143,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const theme = useAppStore((s) => s.theme);
   const favorites = useAppStore((s) => s.favorites);
   const recent = useAppStore((s) => s.recent);
+  const customShortcuts = useAppStore((s) => s.customShortcuts);
 
   useEffect(() => {
     if (open) {
@@ -91,7 +190,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         if (fav) score += 4;
         if (rec >= 0) score += 3;
       }
-      return { id: t.id, name: t.name, description: t.description, icon: t.icon, category: t.category, shortcut: t.shortcut, group: "Tool" as const, isFavorite: fav, isRecent: rec >= 0, score, positions: r.positions, run: () => { openTool(t.id); onClose(); } };
+      const shortcut = t.id in customShortcuts ? (customShortcuts[t.id] || undefined) : t.shortcut;
+      return { id: t.id, name: t.name, description: t.description, icon: t.icon, category: t.category, shortcut, group: "Tool" as const, isFavorite: fav, isRecent: rec >= 0, score, positions: r.positions, run: () => { openTool(t.id); onClose(); } };
     }).filter((c): c is Command => c !== null);
 
     const sortByScore = (a: Command, b: Command) => b.score - a.score || a.name.localeCompare(b.name);
@@ -99,9 +199,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     tools.sort(sortByScore);
 
     // Empty query surfaces a compact, useful set; a real query shows everything ranked.
+    const inline = evaluateSpotlightInline(q, openTool, onClose);
     const limitedTools = q ? tools : tools.slice(0, 8);
-    return q ? [...actions, ...tools] : [...limitedTools, ...actions];
-  }, [query, favorites, recent, theme, openTool, openView, toggleTheme, onClose]);
+    const merged = q ? [...actions, ...tools] : [...limitedTools, ...actions];
+    return inline ? [inline, ...merged] : merged;
+  }, [query, favorites, recent, customShortcuts, theme, openTool, openView, toggleTheme, onClose]);
 
   useEffect(() => setActive(0), [query]);
 

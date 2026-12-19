@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/CopyButton";
 import { toast } from "@/components/ui/toast";
 import { executeRequest } from "@/lib/http";
+import { invokeNative, isTauri } from "@/lib/platform";
 import { buildGrpcurlCommand, buildSampleProtoPayload, parseProtoSchema } from "@/tools/lib/grpcProto";
 
 const SAMPLE_PROTO = `syntax = "proto3";
@@ -109,6 +110,37 @@ export function GrpcStudio() {
     }
   };
 
+  const invokeNativeGrpcurl = async () => {
+    if (!isTauri()) return toast.error("Native grpcurl execution requires DevHelper Desktop (Tauri).");
+    if (!activeService || !activeRpc) return;
+    const fq = parsed.packageName ? `${parsed.packageName}.${activeService.name}` : activeService.name;
+    const args: string[] = [];
+    if (plaintext) args.push("-plaintext");
+    try {
+      const hdrs = JSON.parse(metadataJson || "{}") as Record<string, string>;
+      for (const [k, v] of Object.entries(hdrs)) {
+        args.push("-H", `${k}: ${v}`);
+      }
+    } catch {
+      // ignore invalid metadata JSON
+    }
+    args.push("-d", requestJson.replace(/\r?\n/g, " "));
+    args.push(endpoint.trim(), `${fq}/${activeRpc.name}`);
+    try {
+      const res = await invokeNative<{ ok: boolean; exit_code: number; stdout: string; stderr: string; duration_ms: number }>(
+        "exec_cli_tool",
+        { tool: "grpcurl", args, cwd: null },
+      );
+      setResponseText(
+        `grpcurl exit ${res.exit_code} (${res.duration_ms} ms)\n\n${res.stdout || res.stderr || "(no output)"}`,
+      );
+      if (res.ok) toast.success(`grpcurl succeeded (${res.duration_ms} ms)`);
+      else toast.error(`grpcurl failed (exit ${res.exit_code})`);
+    } catch (e) {
+      setResponseText(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const importProto = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
@@ -144,6 +176,9 @@ export function GrpcStudio() {
           </label>
           <Button size="sm" variant="outline" onClick={exportCollection}>
             <Download className="mr-1 size-3.5" /> Export
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void invokeNativeGrpcurl()} title="Execute natively using grpcurl CLI">
+            <Play className="mr-1 size-3.5 text-emerald-400" /> Native grpcurl
           </Button>
           <Button size="sm" onClick={invokeTranscoded}>
             <Play className="mr-1 size-3.5" /> Invoke JSON/gRPC-Web

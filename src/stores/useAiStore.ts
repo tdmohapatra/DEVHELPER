@@ -21,6 +21,8 @@ export interface AiConversation {
   updatedAt: number;
   presetId: string;
   projectId?: string;
+  provider?: AiProvider;
+  model?: string;
   messages: AiChatMessage[];
 }
 
@@ -75,7 +77,7 @@ interface AiState {
   setActiveChat: (id: string) => void;
   renameChat: (id: string, title: string) => void;
   deleteChat: (id: string) => void;
-  setChatContext: (id: string, patch: Partial<Pick<AiConversation, "presetId" | "projectId">>) => void;
+  setChatContext: (id: string, patch: Partial<Pick<AiConversation, "presetId" | "projectId" | "provider" | "model">>) => void;
   addMessage: (chatId: string, msg: Omit<AiChatMessage, "id" | "at">) => string;
   updateMessage: (chatId: string, msgId: string, content: string, extra?: Partial<AiChatMessage>) => void;
   removeMessagesFrom: (chatId: string, msgId: string) => void;
@@ -266,6 +268,10 @@ export const useAiStore = create<AiState>()(
         openaiModel: s.openaiModel,
         anthropicModel: s.anthropicModel,
         geminiModel: s.geminiModel,
+        groqModel: s.groqModel,
+        deepseekModel: s.deepseekModel,
+        openrouterModel: s.openrouterModel,
+        mistralModel: s.mistralModel,
         temperature: s.temperature,
         maxTokens: s.maxTokens,
         conversations: s.conversations,

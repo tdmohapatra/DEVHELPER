@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,7 +76,7 @@ pub fn ssh_test_connection(
     args.push(format!("{username}@{host}"));
     args.push("echo DEVHELPER_SSH_OK && uname -a".into());
 
-    let out = Command::new("ssh")
+    let out = super::hidden_command("ssh")
         .args(&args)
         .output()
         .map_err(|e| format!("Failed to invoke OpenSSH `ssh`: {e}"))?;
@@ -102,7 +102,7 @@ pub fn ssh_run_command(
     args.push(format!("{username}@{host}"));
     args.push(remote_cmd);
 
-    let out = Command::new("ssh")
+    let out = super::hidden_command("ssh")
         .args(&args)
         .output()
         .map_err(|e| format!("SSH failed: {e}"))?;
@@ -141,7 +141,7 @@ pub fn ssh_start_tunnel(
     }
     args.push(format!("{}@{}", spec.username, spec.ssh_host));
 
-    let child = Command::new("ssh")
+    let child = super::hidden_command("ssh")
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

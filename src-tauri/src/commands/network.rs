@@ -1,6 +1,5 @@
 use serde::Serialize;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[derive(Serialize)]
@@ -100,7 +99,7 @@ pub fn ping(host: String) -> Result<String, String> {
     #[cfg(not(target_os = "windows"))]
     let args = ["-c", "4", host.as_str()];
 
-    let out = Command::new("ping")
+    let out = super::hidden_command("ping")
         .args(args)
         .output()
         .map_err(|e| format!("Failed to run ping: {e}"))?;

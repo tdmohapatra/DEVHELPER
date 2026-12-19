@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::process::Command;
 
 #[derive(Serialize)]
 pub struct ToolStatus {
@@ -9,7 +8,7 @@ pub struct ToolStatus {
 }
 
 fn probe(name: &str, bin: &str, args: &[&str]) -> ToolStatus {
-    match Command::new(bin).args(args).output() {
+    match super::hidden_command(bin).args(args).output() {
         Ok(out) if out.status.success() || !out.stdout.is_empty() => {
             let text = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);

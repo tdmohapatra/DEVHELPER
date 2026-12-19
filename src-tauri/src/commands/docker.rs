@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::process::Command;
 
 #[derive(Serialize)]
 pub struct DockerContainer {
@@ -41,7 +40,7 @@ pub struct DockerSystemInfo {
 }
 
 fn run_docker(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("docker")
+    let output = super::hidden_command("docker")
         .args(args)
         .output()
         .map_err(|_| "Docker CLI not found. Is Docker installed and on PATH?".to_string())?;
@@ -152,7 +151,7 @@ pub fn docker_version_info() -> Result<DockerSystemInfo, String> {
     Ok(DockerSystemInfo { version, info })
 }
 
-/// action: one of start | stop | restart | pause | unpause | rm | rmi
+/// action: one of start | stop | restart | pause | unpause | rm | rmi | rm-volume | rm-network
 #[tauri::command]
 pub fn docker_action(action: String, id: String) -> Result<(), String> {
     match action.as_str() {
@@ -166,6 +165,14 @@ pub fn docker_action(action: String, id: String) -> Result<(), String> {
         }
         "rmi" => {
             run_docker(&["rmi", id.as_str()])?;
+            Ok(())
+        }
+        "rm-volume" => {
+            run_docker(&["volume", "rm", id.as_str()])?;
+            Ok(())
+        }
+        "rm-network" => {
+            run_docker(&["network", "rm", id.as_str()])?;
             Ok(())
         }
         _ => Err(format!("Unsupported action: {action}")),
@@ -229,7 +236,7 @@ pub fn docker_compose(cwd: String, action: String) -> Result<String, String> {
         "logs" => { args.push("logs"); args.push("--tail"); args.push("150"); }
         _ => return Err(format!("Unsupported compose action: {action}")),
     }
-    let output = Command::new("docker")
+    let output = super::hidden_command("docker")
         .args(&args)
         .current_dir(cwd.trim())
         .output()

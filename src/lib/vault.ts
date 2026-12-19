@@ -59,3 +59,11 @@ export function dbVaultKey(connId: string): string {
 export function aiVaultKey(provider: string): string {
   return `ai:key:${provider}`;
 }
+
+export function envVaultKey(envId: string, varKey: string): string {
+  return `env:var:${envId}:${varKey}`;
+}
+
+export function reqVaultKey(reqId: string): string {
+  return `api:req:${reqId}`;
+}

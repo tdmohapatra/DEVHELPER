@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { StatusBar } from "@/components/layout/StatusBar";
 import { Header } from "@/components/layout/Header";
@@ -7,6 +7,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { LogDock } from "@/components/LogDock";
 import { log, setLogContext } from "@/lib/logBus";
+import { isTauri } from "@/lib/platform";
 import { Toaster } from "@/components/ui/toast";
 import { Dashboard } from "@/pages/Dashboard";
 import { ToolList } from "@/pages/ToolList";
@@ -14,8 +15,15 @@ import { Settings } from "@/pages/Settings";
 import { useAppStore, viewFromHash } from "@/stores/useAppStore";
 import { getTool, TOOLS } from "@/tools/registry";
 
-/** Map of "Ctrl+Shift+X" shortcut strings to tool ids for global hotkeys. */
-const SHORTCUTS = new Map(TOOLS.filter((t) => t.shortcut).map((t) => [t.shortcut!, t.id]));
+/** Build active map of "Ctrl+Shift+X" shortcut strings to tool ids, respecting user overrides. */
+function buildShortcutMap(custom: Record<string, string>): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const t of TOOLS) {
+    const combo = t.id in custom ? custom[t.id] : t.shortcut;
+    if (combo) m.set(combo.toUpperCase(), t.id);
+  }
+  return m;
+}
 
 function Content() {
   const view = useAppStore((s) => s.view);
@@ -96,8 +104,9 @@ export default function App() {
       }
       // Ctrl+Shift+<letter> → tool shortcuts.
       if (e.ctrlKey && e.shiftKey && e.key.length === 1) {
-        const combo = `Ctrl+Shift+${e.key.toUpperCase()}`;
-        const toolId = SHORTCUTS.get(combo);
+        const combo = `CTRL+SHIFT+${e.key.toUpperCase()}`;
+        const shortcuts = buildShortcutMap(useAppStore.getState().customShortcuts);
+        const toolId = shortcuts.get(combo);
         if (toolId) {
           e.preventDefault();
           openTool(toolId);
@@ -108,7 +117,29 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [openTool]);
 
+  // System tray quick actions: listen for Tauri open-tool events.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("devhelper://open-tool", (ev) => {
+          if (typeof ev.payload === "string") openTool(ev.payload);
+        }),
+      )
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [openTool]);
+
   const view = useAppStore((s) => s.view);
+  const splitToolId = useAppStore((s) => s.splitToolId);
+  const setSplitTool = useAppStore((s) => s.setSplitTool);
+  const splitTool = splitToolId ? getTool(splitToolId) : undefined;
   const viewKey = view.kind === "tool" ? `tool:${view.toolId}` : view.kind;
 
   // Tag every subsequent log entry with the screen it came from.
@@ -129,11 +160,35 @@ export default function App() {
               </div>
             }
           >
-            <ErrorBoundary key={viewKey} onHome={() => openView({ kind: "dashboard" })}>
-              <div className="h-full animate-fade-in">
-                <Content />
-              </div>
-            </ErrorBoundary>
+            <div className={splitTool ? "grid h-full min-h-0 grid-cols-1 divide-x divide-border lg:grid-cols-2" : "h-full"}>
+              <ErrorBoundary key={viewKey} onHome={() => openView({ kind: "dashboard" })}>
+                <div className="h-full min-h-0 overflow-hidden animate-fade-in">
+                  <Content />
+                </div>
+              </ErrorBoundary>
+              {splitTool && (
+                <ErrorBoundary key={`split:${splitTool.id}`} onHome={() => setSplitTool(null)}>
+                  <div className="relative flex h-full min-h-0 flex-col overflow-hidden animate-fade-in">
+                    <div className="flex h-8 shrink-0 items-center justify-between border-b border-border bg-muted/40 px-2.5 text-xs">
+                      <span className="font-medium text-muted-foreground">
+                        Split Pane: <strong className="text-foreground">{splitTool.name}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSplitTool(null)}
+                        className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                        title="Close split pane"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-hidden">
+                      <splitTool.component />
+                    </div>
+                  </div>
+                </ErrorBoundary>
+              )}
+            </div>
           </Suspense>
         </main>
         <LogDock />

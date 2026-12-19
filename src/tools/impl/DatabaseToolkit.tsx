@@ -28,7 +28,11 @@ import {
   PanelLeftOpen,
   EyeOff,
   Lock,
+  Maximize2,
+  Minimize2,
+  Activity,
 } from "lucide-react";
+import { buildXlsxBytes } from "@/tools/lib/xlsx";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,6 +49,8 @@ import { log } from "@/lib/logBus";
 import { cn } from "@/lib/utils";
 import { useDbStore } from "@/stores/useDbStore";
 import { useApiStore } from "@/stores/useApiStore";
+import { useAppStore } from "@/stores/useAppStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import {
   DB_ENGINES,
   DEFAULT_PORTS,
@@ -230,6 +236,11 @@ export function DatabaseToolkit() {
   const [objects, setObjects] = useState<DbObject[]>([]);
   const [objFilter, setObjFilter] = useState("");
   const [sql, setSql] = useState("SELECT 1;");
+  const [sqlTabs, setSqlTabs] = useState<{ id: string; title: string; sql: string; result: QueryResult | null }[]>([
+    { id: "q1", title: "Query 1", sql: "SELECT 1;", result: null },
+  ]);
+  const [activeQueryTabId, setActiveQueryTabId] = useState("q1");
+  const [fullscreen, setFullscreen] = useState(false);
   const [maxRows, setMaxRows] = useState(1000);
   const [result, setResult] = useState<QueryResult | null>(null);
   const [error, setError] = useState("");
@@ -556,7 +567,9 @@ export function DatabaseToolkit() {
         sql: q ? pagedSql(active.engine, q, 0, maxRows) : sql,
         maxRows,
       });
+      if (runToken.current !== token) return;
       setResult(r);
+      setSqlTabs((prev) => prev.map((t) => (t.id === activeQueryTabId ? { ...t, sql, result: r } : t)));
       setConfirmRisk(false);
       mark(active.id, { state: "ok", version: activeStatus.version });
       pushHistory({ connId: active.id, sql, ok: true, rowCount: r.rowCount });
@@ -571,6 +584,7 @@ export function DatabaseToolkit() {
       // as long as pages come back full, so this stays best-effort.
       if (q) loadTotal(q, token);
     } catch (e) {
+      if (runToken.current !== token) return;
       const msg = (e as Error).message;
       mark(active.id, { state: "fail", error: msg });
       setError(msg);
@@ -578,6 +592,89 @@ export function DatabaseToolkit() {
       pushHistory({ connId: active.id, sql, ok: false });
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function runExplain() {
+    if (!active || !isTauri() || !sql.trim()) return;
+    if (active.safeMode && isWriteSql(sql)) {
+      toast.error("Safe mode is on — write statements cannot be executed for EXPLAIN.");
+      return;
+    }
+    const clean = sql.trim().replace(/;+\s*$/, "");
+    let planSql = "";
+    if (active.engine === "postgres") {
+      planSql = isWriteSql(clean) ? `EXPLAIN ${clean}` : `EXPLAIN (ANALYZE, BUFFERS) ${clean}`;
+    } else if (active.engine === "mysql") {
+      planSql = `EXPLAIN ${clean}`;
+    } else if (active.engine === "sqlite") {
+      planSql = `EXPLAIN QUERY PLAN ${clean}`;
+    } else if (active.engine === "mssql") {
+      planSql = `SET STATISTICS PROFILE ON;\n${clean};\nSET STATISTICS PROFILE OFF;`;
+    } else {
+      toast.error(`Execution plan is not supported for ${active.engine}`);
+      return;
+    }
+    setBusy("query");
+    setError("");
+    setPaged(null);
+    setResultKey((k) => k + 1);
+    try {
+      const r = await invokeNative<QueryResult>("db_query", {
+        engine: active.engine,
+        connStr: connString(),
+        sql: planSql,
+        maxRows: 500,
+      });
+      setResult(r);
+      setSqlTabs((prev) => prev.map((t) => (t.id === activeQueryTabId ? { ...t, result: r } : t)));
+      toast.success("Execution plan generated");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function switchQueryTab(tabId: string) {
+    setSqlTabs((prev) =>
+      prev.map((t) => (t.id === activeQueryTabId ? { ...t, sql, result } : t)),
+    );
+    const target = sqlTabs.find((t) => t.id === tabId);
+    if (target) {
+      setActiveQueryTabId(tabId);
+      setSql(target.sql);
+      setResult(target.result);
+      setPaged(null);
+      setError("");
+    }
+  }
+
+  function addQueryTab() {
+    const num = sqlTabs.length + 1;
+    const id = `q-${Date.now()}`;
+    const newTab = { id, title: `Query ${num}`, sql: "", result: null };
+    setSqlTabs((prev) => [
+      ...prev.map((t) => (t.id === activeQueryTabId ? { ...t, sql, result } : t)),
+      newTab,
+    ]);
+    setActiveQueryTabId(id);
+    setSql("");
+    setResult(null);
+    setPaged(null);
+    setError("");
+  }
+
+  function closeQueryTab(tabId: string) {
+    if (sqlTabs.length <= 1) return;
+    const remaining = sqlTabs.filter((t) => t.id !== tabId);
+    setSqlTabs(remaining);
+    if (activeQueryTabId === tabId) {
+      const next = remaining[0];
+      setActiveQueryTabId(next.id);
+      setSql(next.sql);
+      setResult(next.result);
+      setPaged(null);
     }
   }
 
@@ -686,13 +783,24 @@ export function DatabaseToolkit() {
               <span className="hidden sm:inline">{explorerOpen ? "Hide Schema" : "Schema Tree"}</span>
             </Button>
           )}
+          {active && (
+            <Button
+              size="sm"
+              variant={fullscreen ? "secondary" : "ghost"}
+              onClick={() => setFullscreen((v) => !v)}
+              title={fullscreen ? "Exit full-screen workspace" : "Full-screen workspace"}
+            >
+              {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              <span className="hidden sm:inline">{fullscreen ? "Exit Fullscreen" : "Fullscreen"}</span>
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={() => setEditing(blankConnection())}>
             <Plus /> New connection
           </Button>
         </div>
       }
     >
-      <div className="flex h-full min-h-0 overflow-hidden">
+      <div className={cn("flex h-full min-h-0 overflow-hidden", fullscreen && "fixed inset-0 z-40 bg-background")}>
         {/* Collapsible Connections Sidebar */}
         {sidebarOpen && (
           <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-y-auto border-r border-border bg-card/30 p-3">
@@ -986,6 +1094,30 @@ export function DatabaseToolkit() {
                     <Button size="sm" variant="outline" disabled={!isTauri() || busy !== null || needsPassword} onClick={loadObjects}>
                       <RefreshCw className={cn(busy === "objects" && "animate-spin")} /> Refresh
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={objects.length === 0}
+                      onClick={() => {
+                        const tables = objects.filter((o) => o.kind === "table").slice(0, 40);
+                        const lines = ["erDiagram"];
+                        for (const t of tables) {
+                          const safeName = `${t.schema ? `${t.schema}_` : ""}${t.name}`.replace(/[^a-zA-Z0-9_]/g, "_");
+                          lines.push(`  ${safeName} {`);
+                          lines.push(`    string table_ref "${t.schema ? `${t.schema}.` : ""}${t.name}"`);
+                          lines.push("  }");
+                        }
+                        usePlatformStore.getState().dispatchHandoff({
+                          kind: "mermaid-diagram",
+                          title: `${active?.name ?? "Database"} Schema ER`,
+                          code: lines.join("\n"),
+                        });
+                        useAppStore.getState().openTool("diagram-studio");
+                        toast.success(`Exported ${tables.length} tables to Architecture Diagram Studio`);
+                      }}
+                    >
+                      Export ER Diagram
+                    </Button>
                     <span className="text-xs text-muted-foreground">{filteredObjects.length} objects</span>
                   </div>
                   <div className="space-y-2">
@@ -1100,6 +1232,41 @@ export function DatabaseToolkit() {
 
                   {/* Large SQL Editor + Results Grid */}
                   <div className="flex min-w-0 flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-1 border-b border-border pb-1.5">
+                      {sqlTabs.map((qt) => (
+                        <div
+                          key={qt.id}
+                          className={cn(
+                            "flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs",
+                            qt.id === activeQueryTabId
+                              ? "border-primary/50 bg-primary/10 text-foreground font-medium"
+                              : "border-border bg-card/40 text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <button type="button" onClick={() => switchQueryTab(qt.id)}>
+                            {qt.title}
+                          </button>
+                          {sqlTabs.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => closeQueryTab(qt.id)}
+                              className="text-muted-foreground hover:text-destructive"
+                              title="Close tab"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      <Button size="sm" variant="ghost" className="h-6 px-1.5 text-xs" onClick={addQueryTab} title="New query tab">
+                        <Plus className="size-3.5" />
+                      </Button>
+                      {fullscreen && (
+                        <Button size="sm" variant="outline" className="ml-auto h-6 px-2 text-xs" onClick={() => setFullscreen(false)}>
+                          <Minimize2 className="size-3" /> Exit Fullscreen
+                        </Button>
+                      )}
+                    </div>
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                       <span>SQL Editor (Ctrl+Enter to run · Ctrl+Space for autocomplete)</span>
                       <div className="flex items-center gap-1">
@@ -1152,9 +1319,31 @@ export function DatabaseToolkit() {
                       >
                         <Play /> {busy === "query" ? "Running…" : confirmRisk ? "Run anyway" : "Run"}
                       </Button>
+                      {busy === "query" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            runToken.current += 1;
+                            setBusy(null);
+                            toast.info("Cancelled waiting for query");
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      )}
                       {confirmRisk && <Button size="sm" variant="ghost" onClick={() => setConfirmRisk(false)}>Cancel</Button>}
                       <Button size="sm" variant="outline" onClick={formatQuery} title="Format SQL (Ctrl+Shift+F)">
                         <Wand2 /> Format
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!isTauri() || busy !== null || needsPassword || !engineReady(active.engine)}
+                        onClick={runExplain}
+                        title="Run query execution plan (EXPLAIN)"
+                      >
+                        <Activity className="size-3.5" /> Explain
                       </Button>
                       <DbSnippetPicker engine={active.engine} onInsert={loadSnippet} />
                       {previousSql !== null && (
@@ -1794,6 +1983,23 @@ function ResultView({ result, codeGen, setCodeGen, debugEvent }: { result: Query
             onClick={() => downloadText("query-result.json", JSON.stringify(toObjects(result), null, 2), "application/json")}
           >
             <Download className="size-3.5" /> JSON
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            title="Download Excel (.xlsx) workbook"
+            onClick={() => {
+              const bytes = buildXlsxBytes(result.columns, result.rows);
+              const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = "query-result.xlsx";
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            <Download className="size-3.5" /> Excel
           </Button>
           <select
             value={codeGen ?? ""}

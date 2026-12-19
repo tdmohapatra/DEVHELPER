@@ -1,16 +1,23 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Plug, RefreshCw, Send } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
+import { AddToDebug } from "@/components/AddToDebug";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { executeRequest, corsLimited } from "@/lib/http";
+import { useApiStore } from "@/stores/useApiStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import { toast } from "@/components/ui/toast";
 
 interface Queue { name: string; messages: number; consumers: number; state?: string; }
 interface Exchange { name: string; type: string; }
 
 export function RabbitMqTool() {
+  const activeEnv = useApiStore((s) => s.environments.find((e) => e.id === s.activeEnvId));
+  const envRabbit = activeEnv?.connections?.find((c) => c.kind === "rabbitmq");
+  const setToolSnapshot = usePlatformStore((s) => s.setToolSnapshot);
+
   const [host, setHost] = useState("localhost");
   const [port, setPort] = useState("15672");
   const [user, setUser] = useState("guest");
@@ -20,6 +27,22 @@ export function RabbitMqTool() {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [pubQueue, setPubQueue] = useState("");
   const [pubBody, setPubBody] = useState('{"hello":"world"}');
+
+  useEffect(() => {
+    if (envRabbit?.fields?.url) {
+      try {
+        const u = new URL(envRabbit.fields.url);
+        if (u.hostname) setHost(u.hostname);
+      } catch { /* ignore */ }
+    }
+  }, [envRabbit?.fields?.url]);
+
+  useEffect(() => {
+    setToolSnapshot("rabbitmq", {
+      summary: connected ? `RabbitMQ ${host}:${port} (${queues.length} queues, ${exchanges.length} exchanges)` : `RabbitMQ ${host}:${port} (disconnected)`,
+      payload: connected ? JSON.stringify(queues.slice(0, 10)) : undefined,
+    });
+  }, [connected, host, port, queues, exchanges.length, setToolSnapshot]);
 
   const base = () => `http://${host}:${port}/api`;
   const auth = () => `Basic ${btoa(`${user}:${pass}`)}`;
@@ -71,7 +94,26 @@ export function RabbitMqTool() {
   };
 
   return (
-    <ToolShell toolId="rabbitmq" title="RabbitMQ" description="Browse queues/exchanges and publish messages via the management API (port 15672).">
+    <ToolShell
+      toolId="rabbitmq"
+      title="RabbitMQ"
+      description="Browse queues/exchanges and publish messages via the management API (port 15672)."
+      actions={
+        connected ? (
+          <AddToDebug
+            label="Debug"
+            variant="ghost"
+            makeEvent={() => ({
+              source: "rabbitmq",
+              status: queues.some((q) => q.messages > 100) ? "warn" : "ok",
+              title: `RabbitMQ ${host}:${port} (${queues.length} queues)`,
+              service: "rabbitmq",
+              payload: JSON.stringify({ queues: queues.slice(0, 15), pubQueue, pubBody: pubBody.slice(0, 500) }),
+            })}
+          />
+        ) : undefined
+      }
+    >
       {corsLimited() && <div className="mb-3 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">Browser dev mode: the management API may be blocked by CORS. Use the desktop app.</div>}
       <div className="mb-3 flex flex-wrap items-end gap-2 rounded-md border border-border p-3">
         <F label="Host"><Input className="h-8 w-36" value={host} onChange={(e) => setHost(e.target.value)} /></F>

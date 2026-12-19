@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Send,
   Save,
@@ -22,6 +22,8 @@ import {
   FolderKanban,
   History,
   PlugZap,
+  GitCompareArrows,
+  Pin,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,10 +33,14 @@ import { CopyButton } from "@/components/CopyButton";
 import { AddToDebug } from "@/components/AddToDebug";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { KeyValueEditor } from "@/components/KeyValueEditor";
+import { ToolShell } from "@/components/ToolShell";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { useApiStore } from "@/stores/useApiStore";
+import { useApiStore, type HistoryEntry } from "@/stores/useApiStore";
 import { useAppStore } from "@/stores/useAppStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
+import { parseImportedApiSpec } from "@/tools/lib/apiImports";
+import { diffJson } from "@/tools/lib/json";
 import {
   HTTP_METHODS,
   emptyRequest,
@@ -100,9 +106,10 @@ export function ApiTester() {
   const [req, setReq] = useState<ApiRequest>(() => emptyRequest(uid()));
   const [tab, setTab] = useState<Tab>("params");
   const [response, setResponse] = useState<ApiResponse | null>(null);
+  const [pinnedResponse, setPinnedResponse] = useState<{ label: string; response: ApiResponse } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [respTab, setRespTab] = useState<"body" | "headers">("body");
+  const [respTab, setRespTab] = useState<"body" | "headers" | "compare">("body");
   const [codeTarget, setCodeTarget] = useState<CodeTarget>("curl");
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
@@ -121,6 +128,29 @@ export function ApiTester() {
   const activeEnv = store.activeEnv();
   const vars = store.activeVars();
   const patch = (p: Partial<ApiRequest>) => setReq((r) => ({ ...r, ...p }));
+
+  useEffect(() => {
+    void store.hydrateEnvSecrets();
+    const handoff = usePlatformStore.getState().consumeHandoff("api-request");
+    if (handoff && handoff.kind === "api-request") {
+      const m = HTTP_METHODS.includes(handoff.method as HttpMethod) ? (handoff.method as HttpMethod) : "GET";
+      setReq({
+        ...emptyRequest(uid()),
+        name: handoff.name || `${m} ${handoff.url}`,
+        method: m,
+        url: handoff.url,
+        headers: Object.entries(handoff.headers ?? {}).map(([key, value]) => ({
+          id: uid(),
+          key,
+          value,
+          enabled: true,
+        })),
+        bodyType: handoff.body ? "json" : "none",
+        body: handoff.body ?? "",
+      });
+      toast.info(`Loaded replayed request: ${m} ${handoff.url}`);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const resolved = useMemo(() => {
     try {
@@ -184,7 +214,14 @@ export function ApiTester() {
       const res = await executeRequest(outgoing, abortRef.current.signal, req.settings);
       setResponse(res);
       setRespTab("body");
-      store.pushHistory({ method: req.method, url: resolved.url, status: res.status, timeMs: res.timeMs });
+      store.pushHistory({
+        method: req.method,
+        url: resolved.url,
+        status: res.status,
+        timeMs: res.timeMs,
+        request: structuredClone(req),
+        response: { ...res, body: res.body.slice(0, 65536) },
+      });
     } catch (e) {
       const msg = (e as Error).name === "AbortError" ? "Request cancelled" : (e as Error).message;
       setError(msg);
@@ -220,7 +257,14 @@ export function ApiTester() {
       const res = await executeRequest(resolvedSample, abortRef.current.signal, loaded.settings);
       setResponse(res);
       setRespTab("body");
-      store.pushHistory({ method: loaded.method, url: resolvedSample.url, status: res.status, timeMs: res.timeMs });
+      store.pushHistory({
+        method: loaded.method,
+        url: resolvedSample.url,
+        status: res.status,
+        timeMs: res.timeMs,
+        request: structuredClone(loaded),
+        response: { ...res, body: res.body.slice(0, 65536) },
+      });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -246,29 +290,55 @@ export function ApiTester() {
 
   const importCollection = (text: string) => {
     try {
-      const collection = importPostmanCollection(text);
-      const collectionId = store.addCollection(collection.name || "Imported Collection");
-      let count = 0;
-      for (const folder of collection.folders) {
-        const folderId = folder.name ? store.addFolder(folder.name, collectionId) : null;
-        for (const r of folder.requests) {
-          store.saveRequest(r);
-          if (folderId) {
-            store.assignRequestToFolder(r.id, folderId);
-          } else {
-            store.assignRequestToCollection(r.id, collectionId);
+      const trimmed = text.trim();
+      const parsedJson = trimmed.startsWith("{") ? (JSON.parse(trimmed) as Record<string, unknown>) : null;
+      if (parsedJson && !parsedJson.log && Array.isArray(parsedJson.item)) {
+        const collection = importPostmanCollection(text);
+        const collectionId = store.addCollection(collection.name || "Imported Collection");
+        let count = 0;
+        for (const folder of collection.folders) {
+          const folderId = folder.name ? store.addFolder(folder.name, collectionId) : null;
+          for (const r of folder.requests) {
+            store.saveRequest(r);
+            if (folderId) {
+              store.assignRequestToFolder(r.id, folderId);
+            } else {
+              store.assignRequestToCollection(r.id, collectionId);
+            }
+            count++;
           }
-          count++;
         }
+        if (collection.variables.length > 0) {
+          const envId = store.addEnvironment(`${collection.name} vars`, false);
+          store.updateEnvironment({ id: envId, name: `${collection.name} vars`, isProduction: false, variables: collection.variables });
+        }
+        toast.success(`Imported ${count} request${count === 1 ? "" : "s"} into "${collection.name}"`);
+        if (collection.skipped.length > 0) {
+          toast.error(`Not imported: ${collection.skipped.slice(0, 3).join(", ")}`);
+        }
+        return;
       }
-      if (collection.variables.length > 0) {
-        const envId = store.addEnvironment(`${collection.name} vars`, false);
-        store.updateEnvironment({ id: envId, name: `${collection.name} vars`, isProduction: false, variables: collection.variables });
+
+      const imported = parseImportedApiSpec(text);
+      if (imported.requests.length === 0) {
+        return toast.error("No Postman, HAR, or .http requests detected in this file.");
       }
-      toast.success(`Imported ${count} request${count === 1 ? "" : "s"} into "${collection.name}"`);
-      if (collection.skipped.length > 0) {
-        toast.error(`Not imported: ${collection.skipped.slice(0, 3).join(", ")}`);
+      const collectionId = store.addCollection(`Imported (${imported.format})`);
+      for (const item of imported.requests) {
+        const method = HTTP_METHODS.includes(item.method as HttpMethod) ? (item.method as HttpMethod) : "GET";
+        const newReq: ApiRequest = {
+          ...emptyRequest(uid()),
+          name: item.name,
+          method,
+          url: item.url,
+          headers: Object.entries(item.headers).map(([key, value]) => ({ id: uid(), key, value, enabled: true })),
+          bodyType: item.body ? "json" : "none",
+          body: item.body,
+        };
+        store.saveRequest(newReq);
+        store.assignRequestToCollection(newReq.id, collectionId);
       }
+      toast.success(`Imported ${imported.requests.length} ${imported.format} request(s)`);
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -316,15 +386,38 @@ export function ApiTester() {
   const exportCollection = () => {
     const all = Object.values(store.requests);
     if (all.length === 0) return toast.error("No saved requests to export");
-    const folders = store.folders.map((f) => ({
-      name: f.name,
-      requests: f.requestIds.map((id) => store.requests[id]).filter(Boolean),
-    }));
-    const foldered = new Set(store.folders.flatMap((f) => f.requestIds));
-    const loose = all.filter((r) => !foldered.has(r.id));
-    if (loose.length > 0) folders.unshift({ name: "", requests: loose });
+    const groups: { name: string; requests: ApiRequest[] }[] = [];
+    const seenIds = new Set<string>();
 
-    const blob = new Blob([exportPostmanCollection("DevHelper", folders)], { type: "application/json" });
+    for (const c of store.collections) {
+      const colReqs = c.requestIds.map((id) => store.requests[id]).filter(Boolean);
+      if (colReqs.length > 0) {
+        groups.push({ name: c.name, requests: colReqs });
+        colReqs.forEach((r) => seenIds.add(r.id));
+      }
+      const colFolders = store.folders.filter((f) => f.collectionId === c.id || c.folderIds.includes(f.id));
+      for (const f of colFolders) {
+        const fReqs = f.requestIds.map((id) => store.requests[id]).filter(Boolean);
+        if (fReqs.length > 0) {
+          groups.push({ name: `${c.name} / ${f.name}`, requests: fReqs });
+          fReqs.forEach((r) => seenIds.add(r.id));
+        }
+      }
+    }
+
+    for (const f of store.folders) {
+      const fReqs = f.requestIds.filter((id) => !seenIds.has(id)).map((id) => store.requests[id]).filter(Boolean);
+      if (fReqs.length > 0) {
+        groups.push({ name: f.name, requests: fReqs });
+        fReqs.forEach((r) => seenIds.add(r.id));
+      }
+    }
+
+    const loose = all.filter((r) => !seenIds.has(r.id));
+    if (loose.length > 0) groups.unshift({ name: "", requests: loose });
+
+    const colName = store.collections.length === 1 ? store.collections[0].name : "DevHelper";
+    const blob = new Blob([exportPostmanCollection(colName, groups)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -384,7 +477,13 @@ export function ApiTester() {
   }, [response]);
 
   return (
-    <div className="flex h-full">
+    <ToolShell
+      toolId="api-tester"
+      title="API Tester"
+      description="Send HTTP requests, manage collections & environments, run assertions, and generate code."
+      fullBleed
+    >
+      <div className="flex h-full">
       {sidebarOpen && (
         <CollectionsPanel
           currentId={req.id}
@@ -392,8 +491,14 @@ export function ApiTester() {
           onNew={newRequest}
           onLoad={loadRequest}
           onLoadHistory={(h) => {
-            setReq({ ...emptyRequest(uid()), method: h.method as HttpMethod, url: h.url, name: h.url });
-            setResponse(null);
+            if (h.request) {
+              setReq({ ...structuredClone(h.request) });
+              setResponse(h.response ? { ...h.response } : null);
+              setRespTab("body");
+            } else {
+              setReq({ ...emptyRequest(uid()), method: h.method as HttpMethod, url: h.url, name: h.url });
+              setResponse(null);
+            }
             setError("");
           }}
         />
@@ -422,7 +527,7 @@ export function ApiTester() {
           <input
             ref={collectionFileRef}
             type="file"
-            accept=".json,application/json"
+            accept=".json,.har,.http,.rest,.txt,application/json"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -433,7 +538,7 @@ export function ApiTester() {
               e.target.value = "";
             }}
           />
-          <Button size="sm" variant="outline" onClick={() => collectionFileRef.current?.click()} title="Import a Postman collection (v2.1)">
+          <Button size="sm" variant="outline" onClick={() => collectionFileRef.current?.click()} title="Import Postman v2.1, HAR, or .http/.rest file">
             <Upload /> Import
           </Button>
           <Button size="sm" variant="ghost" onClick={exportCollection} title="Export saved requests as a Postman collection">
@@ -650,9 +755,24 @@ export function ApiTester() {
                     Tests {assertionSummary.passed}/{assertionSummary.total} passed
                   </button>
                 )}
-                <div className="ml-auto flex gap-1">
+                <div className="ml-auto flex items-center gap-1">
                   <TabButton active={respTab === "body"} onClick={() => setRespTab("body")} label="Body" />
                   <TabButton active={respTab === "headers"} onClick={() => setRespTab("headers")} label={`Headers (${Object.keys(response.headers).length})`} />
+                  {pinnedResponse && (
+                    <TabButton active={respTab === "compare"} onClick={() => setRespTab("compare")} label="Compare" />
+                  )}
+                  <Button
+                    size="sm"
+                    variant={pinnedResponse ? "secondary" : "ghost"}
+                    className="h-7 px-2 text-xs"
+                    title="Pin this response as baseline to compare with the next response"
+                    onClick={() => {
+                      setPinnedResponse({ label: `${req.method} ${targetUrl} (${response.status})`, response: { ...response } });
+                      toast.success("Pinned baseline response for comparison");
+                    }}
+                  >
+                    <Pin className="size-3" /> {pinnedResponse ? "Re-pin" : "Pin"}
+                  </Button>
                   <CopyButton value={respTab === "body" ? prettyBody : JSON.stringify(response.headers, null, 2)} size="sm" variant="ghost" />
                   <AddToDebug makeEvent={responseEvent} label="Debug" variant="ghost" />
                 </div>
@@ -660,7 +780,7 @@ export function ApiTester() {
               <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
                 {respTab === "body" ? (
                   <ApiResponseBody body={response.body} headers={response.headers} />
-                ) : (
+                ) : respTab === "headers" ? (
                   <table className="w-full text-sm">
                     <tbody className="divide-y divide-border font-mono text-[13px]">
                       {Object.entries(response.headers).map(([k, v]) => (
@@ -668,7 +788,9 @@ export function ApiTester() {
                       ))}
                     </tbody>
                   </table>
-                )}
+                ) : pinnedResponse ? (
+                  <ResponseCompareView baseline={pinnedResponse} current={response} onClear={() => { setPinnedResponse(null); setRespTab("body"); }} />
+                ) : null}
               </div>
             </div>
           )}
@@ -678,6 +800,7 @@ export function ApiTester() {
         </div>
       </div>
     </div>
+    </ToolShell>
   );
 }
 
@@ -1008,7 +1131,7 @@ function CollectionsPanel({
   onCollapse: () => void;
   onNew: () => void;
   onLoad: (r: ApiRequest) => void;
-  onLoadHistory: (h: { method: string; url: string }) => void;
+  onLoadHistory: (h: HistoryEntry) => void;
 }) {
   const {
     collections,
@@ -1452,4 +1575,95 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function ResponseCompareView({
+  baseline,
+  current,
+  onClear,
+}: {
+  baseline: { label: string; response: ApiResponse };
+  current: ApiResponse;
+  onClear: () => void;
+}) {
+  const diffResult = useMemo(() => {
+    try {
+      return {
+        isJson: true as const,
+        entries: diffJson(baseline.response.body, current.body).filter((e) => e.kind !== "unchanged"),
+      };
+    } catch {
+      return { isJson: false as const, entries: [] };
+    }
+  }, [baseline.response.body, current.body]);
+
+  const timeDelta = current.timeMs - baseline.response.timeMs;
+  const sizeDelta = current.sizeBytes - baseline.response.sizeBytes;
+
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-secondary/30 px-3 py-2">
+        <GitCompareArrows className="size-3.5 text-primary" />
+        <span className="font-medium">Baseline:</span>
+        <span className="font-mono text-muted-foreground truncate max-w-sm">{baseline.label}</span>
+        <Badge variant="outline">
+          Status: {baseline.response.status} → {current.status}
+        </Badge>
+        <Badge variant={timeDelta <= 0 ? "success" : "warning"}>
+          Time: {timeDelta >= 0 ? `+${timeDelta}` : timeDelta} ms
+        </Badge>
+        <Badge variant="outline">
+          Size: {sizeDelta >= 0 ? `+${sizeDelta}` : sizeDelta} B
+        </Badge>
+        <Button size="sm" variant="ghost" className="ml-auto h-6 px-2 text-[11px]" onClick={onClear}>
+          Clear baseline
+        </Button>
+      </div>
+
+      {diffResult.isJson ? (
+        <div className="rounded-md border border-border">
+          {diffResult.entries.length === 0 ? (
+            <p className="p-3 text-muted-foreground">JSON bodies are structurally identical.</p>
+          ) : (
+            <ul className="divide-y divide-border font-mono text-[12px]">
+              {diffResult.entries.map((e, i) => (
+                <li
+                  key={i}
+                  className={cn(
+                    "flex items-start gap-3 px-3 py-1.5",
+                    e.kind === "added" ? "text-success" : e.kind === "removed" ? "text-destructive" : "text-warning",
+                  )}
+                >
+                  <span className="w-3 shrink-0 font-bold">
+                    {e.kind === "added" ? "+" : e.kind === "removed" ? "−" : "~"}
+                  </span>
+                  <span className="w-48 shrink-0 truncate text-foreground">{e.path || "(root)"}</span>
+                  <span className="break-all">
+                    {e.kind === "changed"
+                      ? `${JSON.stringify(e.left)} → ${JSON.stringify(e.right)}`
+                      : JSON.stringify(e.kind === "added" ? e.right : e.left)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div>
+            <div className="mb-1 font-medium text-muted-foreground">Baseline Body</div>
+            <pre className="mono max-h-64 overflow-auto rounded-md border border-border bg-secondary/20 p-2 text-[11px]">
+              {baseline.response.body}
+            </pre>
+          </div>
+          <div>
+            <div className="mb-1 font-medium text-muted-foreground">Current Body</div>
+            <pre className="mono max-h-64 overflow-auto rounded-md border border-border bg-secondary/20 p-2 text-[11px]">
+              {current.body}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }

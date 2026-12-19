@@ -4,6 +4,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     /* Light theme — intentional, not an inversion. */
     --background: 0 0% 100%;
     --foreground: 224 20% 12%;
@@ -31,6 +32,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     /* Dark-first — deep charcoal, elevated surfaces, subtle borders. */
     --background: 226 26% 6%;
     --foreground: 220 20% 94%;
@@ -59,6 +61,12 @@
 
   * {
     @apply border-border;
+  }
+
+  select,
+  option,
+  optgroup {
+    @apply bg-background text-foreground;
   }
 
   body {
@@ -132,6 +140,42 @@
     transform: scale(2);
     opacity: 0;
   }
+}
+
+@keyframes vizDash {
+  to {
+    stroke-dashoffset: -120;
+  }
+}
+
+@keyframes vizFloat {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes vizSpinSlow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-viz-dash {
+  animation: vizDash 14s linear infinite;
+}
+
+.animate-viz-float {
+  animation: vizFloat 9s ease-in-out infinite;
+}
+
+.animate-viz-spin-slow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: vizSpinSlow 42s linear infinite;
 }
 
 /* Accessibility: honour reduced-motion by neutralizing animation + transitions. */

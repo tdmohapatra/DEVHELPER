@@ -24,6 +24,8 @@ const TOOL_SUGGESTIONS: Record<string, string[]> = {
   "er-migration": ["Review migration for destructive data loss", "Generate safe expand-and-contract steps", "Suggest foreign key indexes"],
   "git-workbench": ["Draft Conventional Commit message for changes", "Review staged diff for regressions", "Explain how to resolve merge conflict safely"],
   "file-explorer": ["Explain project architecture & entry points", "Identify outdated configs or large files", "Locate authentication & API routes"],
+  terminal: ["Explain last command error & fix", "Write PowerShell / CMD one-liner for this task", "Check open ports & running services safely"],
+  "log-viewer": ["Summarize recurring ERROR patterns", "Identify root cause from stack traces", "Suggest log filtering regex"],
   "custom-browser": ["Summarize current webpage & stack", "Extract API endpoints & generate tests", "Review DOM & console errors"],
   "rag-playground": ["Recommend optimal chunk size & overlap", "Diagnose low vector retrieval similarity", "Design hybrid BM25 + semantic pipeline"],
   "ssh-manager": ["Troubleshoot SSH key / tunnel permission denied", "Explain local vs remote port forwarding", "Secure sshd_config hardening checklist"],
@@ -48,6 +50,9 @@ export function ContextualAiDrawer({ toolId, toolTitle, toolDescription }: Props
     recordAudit,
     aiDrawerPromptDraft,
     setAiDrawerPromptDraft,
+    contextualAiChats,
+    appendContextualAiMessage,
+    clearContextualAiChat,
   } = usePlatformStore();
   const configured = useAiStore((s) => s.isConfigured());
   const openView = useAppStore((s) => s.openView);
@@ -60,7 +65,7 @@ export function ContextualAiDrawer({ toolId, toolTitle, toolDescription }: Props
   );
 
   const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
+  const messages = contextualAiChats[toolId] ?? [];
   const [streamingText, setStreamingText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -96,7 +101,7 @@ export function ContextualAiDrawer({ toolId, toolTitle, toolDescription }: Props
     setError("");
     if (!text) setInput("");
     const nextHistory = [...messages, { role: "user" as const, content: query }];
-    setMessages(nextHistory);
+    appendContextualAiMessage(toolId, { role: "user", content: query });
     setLoading(true);
     setStreamingText("");
 
@@ -130,7 +135,7 @@ export function ContextualAiDrawer({ toolId, toolTitle, toolDescription }: Props
         (partial) => setStreamingText(partial),
         { signal: ac.signal }
       );
-      setMessages((prev) => [...prev, { role: "assistant", content: reply }]);
+      appendContextualAiMessage(toolId, { role: "assistant", content: reply });
       setStreamingText("");
       recordAudit({
         actor: "ai_agent",
@@ -172,7 +177,7 @@ export function ContextualAiDrawer({ toolId, toolTitle, toolDescription }: Props
             className="h-6 w-6"
             title="Clear copilot chat"
             onClick={() => {
-              setMessages([]);
+              clearContextualAiChat(toolId);
               setError("");
             }}
           >

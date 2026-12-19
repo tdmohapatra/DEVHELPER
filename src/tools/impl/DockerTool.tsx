@@ -14,6 +14,8 @@ import {
   Hammer,
   Layers,
   AlertTriangle,
+  FolderOpen,
+  Radio,
 } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
@@ -24,6 +26,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { NativeNotice } from "@/components/NativeNotice";
 import { invokeNative, isTauri } from "@/lib/platform";
+import { useProjectStore } from "@/stores/useProjectStore";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 
@@ -123,7 +126,9 @@ export function DockerTool() {
   const [volumes, setVolumes] = useState<Volume[]>([]);
   const [networks, setNetworks] = useState<DockerNet[]>([]);
   const [sysInfo, setSysInfo] = useState<SysInfo | null>(null);
-  const [logs, setLogs] = useState<{ name: string; text: string } | null>(null);
+  const [logs, setLogs] = useState<{ id: string; name: string; text: string } | null>(null);
+  const [logTail, setLogTail] = useState<number>(250);
+  const [liveTail, setLiveTail] = useState(false);
   const [execTarget, setExecTarget] = useState<{ id: string; name: string } | null>(null);
   const [execCmd, setExecCmd] = useState("ls -la");
   const [execOut, setExecOut] = useState("");
@@ -132,7 +137,8 @@ export function DockerTool() {
   const [runPorts, setRunPorts] = useState("");
   const [buildPath, setBuildPath] = useState(".");
   const [buildTag, setBuildTag] = useState("");
-  const [composeDir, setComposeDir] = useState("");
+  const activeProject = useProjectStore((s) => s.profiles.find((p) => p.id === s.activeId));
+  const [composeDir, setComposeDir] = useState(() => activeProject?.dockerComposeDir ?? "");
   const [composeOut, setComposeOut] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -181,10 +187,31 @@ export function DockerTool() {
     }
   };
 
-  const showLogs = async (id: string, name: string) => {
+  const showLogs = async (id: string, name: string, tail = logTail) => {
     try {
-      const text = await invokeNative<string>("docker_logs", { id, tail: 250 });
-      setLogs({ name, text });
+      const text = await invokeNative<string>("docker_logs", { id, tail });
+      setLogs({ id, name, text });
+    } catch (e) {
+      toast.error((e as Error).message);
+      setLiveTail(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!liveTail || !logs || !isTauri()) return;
+    const timer = setInterval(() => {
+      void invokeNative<string>("docker_logs", { id: logs.id, tail: logTail })
+        .then((text) => setLogs((prev) => (prev && prev.id === logs.id ? { ...prev, text } : prev)))
+        .catch(() => setLiveTail(false));
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [liveTail, logs?.id, logTail]);
+
+  const browseFolder = async (setter: (path: string) => void) => {
+    if (!isTauri()) return;
+    try {
+      const picked = await invokeNative<string | null>("pick_media_folder");
+      if (picked) setter(picked);
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -405,13 +432,32 @@ export function DockerTool() {
         <div className="overflow-auto rounded-md border border-border">
           <table className="w-full text-sm">
             <thead className="border-b border-border text-left text-xs text-muted-foreground">
-              <tr><th className="px-3 py-2">Driver</th><th className="px-3 py-2">Volume Name</th><th className="px-3 py-2">Mountpoint</th></tr>
+              <tr><th className="px-3 py-2">Driver</th><th className="px-3 py-2">Volume Name</th><th className="px-3 py-2">Mountpoint</th><th className="px-3 py-2">Actions</th></tr>
             </thead>
             <tbody className="divide-y divide-border font-mono text-xs">
               {volumes.map((v) => (
-                <tr key={v.name}><td className="px-3 py-1.5"><HardDrive className="inline size-3 mr-1" />{v.driver}</td><td className="px-3 py-1.5">{v.name}</td><td className="px-3 py-1.5 truncate max-w-md">{v.mountpoint}</td></tr>
+                <tr key={v.name}>
+                  <td className="px-3 py-1.5"><HardDrive className="inline size-3 mr-1" />{v.driver}</td>
+                  <td className="px-3 py-1.5">{v.name}</td>
+                  <td className="px-3 py-1.5 truncate max-w-md">{v.mountpoint}</td>
+                  <td className="px-3 py-1.5">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-7 w-7 text-destructive"
+                      title="Remove volume"
+                      onClick={() => setConfirmAction({
+                        title: `Remove volume ${v.name}?`,
+                        desc: "Runs `docker volume rm` and permanently deletes unused volume data.",
+                        run: () => action("rm-volume", v.name, v.name),
+                      })}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </td>
+                </tr>
               ))}
-              {volumes.length === 0 && <tr><td colSpan={3} className="px-3 py-4 text-center text-muted-foreground">No volumes.</td></tr>}
+              {volumes.length === 0 && <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground">No volumes.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -421,13 +467,35 @@ export function DockerTool() {
         <div className="overflow-auto rounded-md border border-border">
           <table className="w-full text-sm">
             <thead className="border-b border-border text-left text-xs text-muted-foreground">
-              <tr><th className="px-3 py-2">ID</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Driver</th><th className="px-3 py-2">Scope</th></tr>
+              <tr><th className="px-3 py-2">ID</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Driver</th><th className="px-3 py-2">Scope</th><th className="px-3 py-2">Actions</th></tr>
             </thead>
             <tbody className="divide-y divide-border font-mono text-xs">
               {networks.map((n) => (
-                <tr key={n.id}><td className="px-3 py-1.5">{n.id}</td><td className="px-3 py-1.5"><Network className="inline size-3 mr-1" />{n.name}</td><td className="px-3 py-1.5">{n.driver}</td><td className="px-3 py-1.5">{n.scope}</td></tr>
+                <tr key={n.id}>
+                  <td className="px-3 py-1.5">{n.id}</td>
+                  <td className="px-3 py-1.5"><Network className="inline size-3 mr-1" />{n.name}</td>
+                  <td className="px-3 py-1.5">{n.driver}</td>
+                  <td className="px-3 py-1.5">{n.scope}</td>
+                  <td className="px-3 py-1.5">
+                    {!["bridge", "host", "none"].includes(n.name) && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-destructive"
+                        title="Remove network"
+                        onClick={() => setConfirmAction({
+                          title: `Remove network ${n.name}?`,
+                          desc: "Runs `docker network rm` on this network.",
+                          run: () => action("rm-network", n.id, n.name),
+                        })}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    )}
+                  </td>
+                </tr>
               ))}
-              {networks.length === 0 && <tr><td colSpan={4} className="px-3 py-4 text-center text-muted-foreground">No networks.</td></tr>}
+              {networks.length === 0 && <tr><td colSpan={5} className="px-3 py-4 text-center text-muted-foreground">No networks.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -439,6 +507,9 @@ export function DockerTool() {
             <h3 className="flex items-center gap-1.5 text-sm font-semibold"><Layers className="size-4" /> Docker Compose Runner</h3>
             <div className="flex flex-wrap items-center gap-2">
               <Input className="max-w-md font-mono text-xs" value={composeDir} onChange={(e) => setComposeDir(e.target.value)} placeholder="D:\Projects\my-stack (folder with docker-compose.yml)" />
+              <Button size="sm" variant="outline" disabled={!isTauri()} onClick={() => void browseFolder(setComposeDir)} title="Browse folder">
+                <FolderOpen className="size-3.5" /> Browse
+              </Button>
               <Button size="sm" variant="outline" disabled={!isTauri()} onClick={() => runCompose("ps")}>compose ps</Button>
               <Button size="sm" disabled={!isTauri()} onClick={() => runCompose("up")}>compose up -d</Button>
               <Button size="sm" variant="outline" disabled={!isTauri()} onClick={() => runCompose("restart")}>restart</Button>
@@ -458,6 +529,9 @@ export function DockerTool() {
             <h3 className="flex items-center gap-1.5 text-sm font-semibold"><Hammer className="size-4" /> Docker Image Build</h3>
             <div className="flex flex-wrap items-center gap-2">
               <Input className="max-w-sm font-mono text-xs" value={buildPath} onChange={(e) => setBuildPath(e.target.value)} placeholder="Context folder (e.g. D:\Projects\api)" />
+              <Button size="sm" variant="outline" disabled={!isTauri()} onClick={() => void browseFolder(setBuildPath)} title="Browse folder">
+                <FolderOpen className="size-3.5" />
+              </Button>
               <Input className="w-48 font-mono text-xs" value={buildTag} onChange={(e) => setBuildTag(e.target.value)} placeholder="my-app:latest" />
               <Button size="sm" disabled={!isTauri()} onClick={buildImage}>docker build</Button>
             </div>
@@ -532,10 +606,31 @@ export function DockerTool() {
 
       {logs && (
         <div className="mt-4">
-          <div className="mb-1 flex items-center gap-2">
+          <div className="mb-1 flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium">Logs — {logs.name}</span>
+            <select
+              value={logTail}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setLogTail(next);
+                void showLogs(logs.id, logs.name, next);
+              }}
+              className="h-7 rounded border border-input bg-transparent px-1.5 text-xs"
+            >
+              {[100, 250, 500, 1000].map((n) => (
+                <option key={n} value={n}>Tail {n}</option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              variant={liveTail ? "default" : "outline"}
+              className="h-7 px-2 text-xs"
+              onClick={() => setLiveTail((v) => !v)}
+            >
+              <Radio className={cn("size-3", liveTail && "animate-pulse")} /> {liveTail ? "Live Tail On (2s)" : "Live Tail"}
+            </Button>
             <CopyButton value={logs.text} size="sm" variant="ghost" />
-            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setLogs(null)}>Close</Button>
+            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => { setLiveTail(false); setLogs(null); }}>Close</Button>
           </div>
           <Textarea mono readOnly className="h-64 bg-muted/30" value={logs.text} />
         </div>

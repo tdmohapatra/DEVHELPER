@@ -155,8 +155,7 @@ fn parse_reg_values(output: &str) -> Vec<(String, String)> {
 /// Read a registry value's data with `reg query`, so no registry crate is linked.
 #[cfg(windows)]
 fn reg_query(key: &str, extra: &[&str]) -> Option<String> {
-    use std::process::Command;
-    let out = Command::new("reg").arg("query").arg(key).args(extra).output().ok()?;
+    let out = super::hidden_command("reg").arg("query").arg(key).args(extra).output().ok()?;
     if !out.status.success() {
         return None;
     }

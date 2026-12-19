@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { FolderSearch, Trash2 } from "lucide-react";
+import { FolderSearch, FolderOpen, Trash2 } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +17,14 @@ interface ArtifactEntry {
   modified_ms: number;
 }
 
+interface DiskNode {
+  name: string;
+  path: string;
+  size_bytes: number;
+  is_dir: boolean;
+  item_count: number;
+}
+
 function fmtSize(bytes: number): string {
   if (bytes > 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   if (bytes > 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -29,6 +37,7 @@ export function WorkspaceCleaner() {
   const [rootPath, setRootPath] = useState("D:\\WORK ZONE");
   const [excludeText, setExcludeText] = useState(".git");
   const [artifacts, setArtifacts] = useState<ArtifactEntry[]>([]);
+  const [diskNodes, setDiskNodes] = useState<DiskNode[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cleanupLogs, setCleanupLogs] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -38,10 +47,14 @@ export function WorkspaceCleaner() {
     if (!isTauri()) return toast.error("Workspace Cleaner requires DevHelper Desktop (Tauri).");
     setScanning(true);
     try {
-      const res = await invokeNative<ArtifactEntry[]>("scan_build_artifacts", { root: rootPath });
+      const [res, tree] = await Promise.all([
+        invokeNative<ArtifactEntry[]>("scan_build_artifacts", { root: rootPath }),
+        invokeNative<DiskNode[]>("analyze_folder_sizes", { root: rootPath }).catch(() => []),
+      ]);
       const exclusions = excludeText.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
       const filtered = res.filter((a) => !exclusions.some((ex) => a.path.toLowerCase().includes(ex)));
       setArtifacts(filtered);
+      setDiskNodes(tree);
       setSelected(new Set(filtered.map((f) => f.path)));
       toast.success(`Found ${filtered.length} build artifact directories`);
     } catch (e) {
@@ -107,6 +120,23 @@ export function WorkspaceCleaner() {
       <div className="space-y-4">
         <div className="flex flex-wrap gap-2 rounded-lg border border-border bg-card p-3">
           <Input value={rootPath} onChange={(e) => setRootPath(e.target.value)} placeholder="Workspace root folder path" className="flex-1 font-mono text-xs" />
+          {isTauri() && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                try {
+                  const picked = await invokeNative<string | null>("pick_folder", { title: "Select Workspace Root to Scan" });
+                  if (picked) setRootPath(picked);
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : String(e));
+                }
+              }}
+              title="Browse workspace folder"
+            >
+              <FolderOpen className="mr-1 size-3.5" /> Browse
+            </Button>
+          )}
           <Input value={excludeText} onChange={(e) => setExcludeText(e.target.value)} placeholder="Exclude patterns (comma separated)" className="w-64 text-xs" />
           <Button size="sm" disabled={scanning} onClick={scan}>
             <FolderSearch className="mr-1 size-3.5" /> {scanning ? "Scanning..." : "Scan Artifacts"}
@@ -143,6 +173,34 @@ export function WorkspaceCleaner() {
             </table>
           )}
         </div>
+
+        {diskNodes.length > 0 && (
+          <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold">Folder Disk Space Breakdown (Top Children)</span>
+              <span className="font-mono text-muted-foreground">
+                Total shown: {fmtSize(diskNodes.reduce((s, d) => s + d.size_bytes, 0))}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {diskNodes.slice(0, 12).map((d) => {
+                const maxBytes = diskNodes[0]?.size_bytes || 1;
+                const pct = Math.max(2, (d.size_bytes / maxBytes) * 100);
+                return (
+                  <div key={d.path} className="space-y-0.5 text-xs">
+                    <div className="flex items-center justify-between font-mono text-[11px]">
+                      <span className="truncate">{d.is_dir ? "📁" : "📄"} {d.name}</span>
+                      <span className="shrink-0 text-amber-400">{fmtSize(d.size_bytes)}</span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
+                      <div className="h-full bg-primary/80" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {cleanupLogs.length > 0 && (
           <div className="rounded-lg border border-border bg-card p-3 text-xs font-mono space-y-1">

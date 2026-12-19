@@ -93,13 +93,118 @@ fn pg_error(prefix: &str, err: &tokio_postgres::Error) -> String {
     text
 }
 
-async fn pg_query(conn_str: &str, sql: &str, cap: usize) -> Result<QueryResult, String> {
-    let (client, connection) = tokio_postgres::connect(conn_str, tokio_postgres::NoTls)
+struct PgNativeTls {
+    connector: tokio_native_tls::TlsConnector,
+}
+
+struct PgNativeTlsConnect {
+    connector: tokio_native_tls::TlsConnector,
+    domain: String,
+}
+
+struct PgNativeTlsStream<S>(tokio_native_tls::TlsStream<S>);
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> tokio::io::AsyncRead for PgNativeTlsStream<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PgNativeTlsStream<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> tokio_postgres::tls::TlsStream for PgNativeTlsStream<S> {
+    fn channel_binding(&self) -> tokio_postgres::tls::ChannelBinding {
+        tokio_postgres::tls::ChannelBinding::none()
+    }
+}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> tokio_postgres::tls::TlsConnect<S>
+    for PgNativeTlsConnect
+{
+    type Stream = PgNativeTlsStream<S>;
+    type Error = native_tls::Error;
+    type Future = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        Box::pin(async move {
+            let tls_stream = self.connector.connect(&self.domain, stream).await?;
+            Ok(PgNativeTlsStream(tls_stream))
+        })
+    }
+}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> tokio_postgres::tls::MakeTlsConnect<S>
+    for PgNativeTls
+{
+    type Stream = PgNativeTlsStream<S>;
+    type TlsConnect = PgNativeTlsConnect;
+    type Error = native_tls::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        Ok(PgNativeTlsConnect {
+            connector: self.connector.clone(),
+            domain: domain.to_string(),
+        })
+    }
+}
+
+async fn pg_connect(conn_str: &str) -> Result<tokio_postgres::Client, String> {
+    let low = conn_str.to_ascii_lowercase();
+    if low.contains("sslmode=disable") {
+        let (client, connection) = tokio_postgres::connect(conn_str, tokio_postgres::NoTls)
+            .await
+            .map_err(|e| pg_error("Connect failed", &e))?;
+        tauri::async_runtime::spawn(async move {
+            let _ = connection.await;
+        });
+        return Ok(client);
+    }
+
+    let verify_certs = low.contains("sslmode=verify-ca") || low.contains("sslmode=verify-full");
+    let mut builder = native_tls::TlsConnector::builder();
+    if !verify_certs {
+        builder.danger_accept_invalid_certs(true);
+    }
+    let tls = PgNativeTls {
+        connector: tokio_native_tls::TlsConnector::from(builder.build().map_err(|e| format!("TLS init failed: {e}"))?),
+    };
+    let (client, connection) = tokio_postgres::connect(conn_str, tls)
         .await
         .map_err(|e| pg_error("Connect failed", &e))?;
     tauri::async_runtime::spawn(async move {
         let _ = connection.await;
     });
+    Ok(client)
+}
+
+async fn pg_query(conn_str: &str, sql: &str, cap: usize) -> Result<QueryResult, String> {
+    let client = pg_connect(conn_str).await?;
 
     let start = Instant::now();
     let messages = client.simple_query(sql).await.map_err(|e| pg_error("Query failed", &e))?;
@@ -329,6 +434,28 @@ async fn mssql_query(conn_str: &str, sql: &str, cap: usize) -> Result<QueryResul
     use futures_util::TryStreamExt;
 
     let start = Instant::now();
+    // For pure DML writes (INSERT/UPDATE/DELETE/MERGE without OUTPUT or SELECT),
+    // use execute() so rows_affected is accurately captured instead of reporting 0.
+    let upper = sql.trim_start().to_ascii_uppercase();
+    let is_pure_dml = (upper.starts_with("INSERT ")
+        || upper.starts_with("UPDATE ")
+        || upper.starts_with("DELETE ")
+        || upper.starts_with("MERGE "))
+        && !upper.contains(" OUTPUT ")
+        && !upper.contains("\nOUTPUT ");
+
+    if is_pure_dml {
+        let res = client.execute(sql, &[]).await.map_err(|e| e.to_string())?;
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        return Ok(QueryResult {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            row_count: res.total() as usize,
+            elapsed_ms,
+            truncated: false,
+        });
+    }
+
     let mut stream = client.simple_query(sql).await.map_err(|e| e.to_string())?;
 
     let mut columns: Vec<String> = Vec::new();

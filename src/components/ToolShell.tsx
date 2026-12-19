@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
-import { Bot, Star } from "lucide-react";
+import { Bot, Star, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ContextualAiDrawer } from "@/components/ContextualAiDrawer";
+import { ToolHoverTrigger } from "@/components/ToolHoverInfo";
+import { ToolBackgroundVisualization } from "@/components/ToolBackgroundVisualization";
+import { getTool } from "@/tools/registry";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
 import { usePlatformStore } from "@/stores/usePlatformStore";
@@ -25,6 +28,7 @@ export function ToolShell({ toolId, title, description, requiresNative, children
   const toggleFavorite = useAppStore((s) => s.toggleFavorite);
   const contextualAiOpen = usePlatformStore((s) => s.contextualAiOpen);
   const toggleContextualAi = usePlatformStore((s) => s.toggleContextualAi);
+  const toolMeta = getTool(toolId);
 
   return (
     <div className="flex h-full flex-col">
@@ -35,6 +39,16 @@ export function ToolShell({ toolId, title, description, requiresNative, children
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className={cn("truncate font-semibold tracking-tight", fullBleed ? "text-base" : "text-lg")}>{title}</h1>
+            {toolMeta && (
+              <ToolHoverTrigger tool={toolMeta} side="bottom" className="inline-flex">
+                <span
+                  className="inline-flex cursor-help items-center rounded-full p-0.5 text-muted-foreground hover:bg-secondary hover:text-primary"
+                  aria-label="Tool capabilities info"
+                >
+                  <Info className="size-3.5" />
+                </span>
+              </ToolHoverTrigger>
+            )}
             {requiresNative && <Badge variant="warning">Desktop only</Badge>}
           </div>
           {!fullBleed && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
@@ -63,7 +77,10 @@ export function ToolShell({ toolId, title, description, requiresNative, children
         </div>
       </header>
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className={cn("min-h-0 min-w-0 flex-1", fullBleed ? "overflow-hidden" : "overflow-auto p-6")}>{children}</div>
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          <ToolBackgroundVisualization toolId={toolId} category={toolMeta?.category} fullBleed={fullBleed} />
+          <div className={cn("relative z-10 h-full w-full", fullBleed ? "overflow-hidden" : "overflow-auto p-6")}>{children}</div>
+        </div>
         <ContextualAiDrawer toolId={toolId} toolTitle={title} toolDescription={description} />
       </div>
     </div>

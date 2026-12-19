@@ -6,6 +6,7 @@ export const CATEGORIES = [
   { id: "quick", label: "Quick Tools", icon: "Zap" },
   { id: "ai", label: "AI Assistant", icon: "Bot" },
   { id: "learn", label: "Learn & Revise", icon: "GraduationCap" },
+  { id: "devchoice", label: "devchoice", icon: "Scale" },
   { id: "database", label: "Database", icon: "Database" },
   { id: "api", label: "API", icon: "Globe" },
   { id: "security", label: "Security", icon: "ShieldCheck" },
@@ -43,4 +44,6 @@ export interface Tool {
   component: ComponentType;
   /** Marks tools that only work in the desktop (Tauri) build. */
   requiresNative?: boolean;
+  /** Concise capability highlights shown on hover. */
+  capabilities?: string[];
 }

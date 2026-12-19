@@ -18,6 +18,7 @@ import {
   Map,
   Film,
   Compass,
+  Scale,
   type LucideIcon,
 } from "lucide-react";
 import type { CategoryId } from "./types";
@@ -25,6 +26,7 @@ import type { CategoryId } from "./types";
 export const CATEGORY_ICONS: Record<CategoryId, LucideIcon> = {
   quick: Zap,
   learn: GraduationCap,
+  devchoice: Scale,
   data: Braces,
   api: Globe,
   security: ShieldCheck,

@@ -3,7 +3,6 @@
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,7 +29,7 @@ fn find_nginx_binary(explicit: Option<&str>) -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    if let Ok(out) = Command::new("where").arg("nginx").output() {
+    if let Ok(out) = super::hidden_command("where").arg("nginx").output() {
         if out.status.success() {
             if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().next() {
                 let pb = PathBuf::from(first.trim());
@@ -85,7 +84,7 @@ pub fn nginx_detect(binary_path: Option<String>) -> NginxDetectResult {
         };
     };
 
-    let version = Command::new(&bin)
+    let version = super::hidden_command(&bin)
         .arg("-v")
         .output()
         .map(|o| {
@@ -121,7 +120,7 @@ pub fn nginx_test_config(binary_path: Option<String>, config_content: String, co
         tmp
     };
 
-    let out = Command::new(&bin)
+    let out = super::hidden_command(&bin)
         .current_dir(prefix_dir)
         .arg("-t")
         .arg("-c")
@@ -153,7 +152,7 @@ pub fn nginx_control(binary_path: Option<String>, action: String, conf_path: Opt
 
     match action.as_str() {
         "start" => {
-            let mut cmd = Command::new(&bin);
+            let mut cmd = super::hidden_command(&bin);
             cmd.current_dir(prefix_dir);
             if let Some(c) = conf_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 cmd.arg("-c").arg(c);
@@ -166,7 +165,7 @@ pub fn nginx_control(binary_path: Option<String>, action: String, conf_path: Opt
             })
         }
         "stop" | "reload" | "quit" => {
-            let mut cmd = Command::new(&bin);
+            let mut cmd = super::hidden_command(&bin);
             cmd.current_dir(prefix_dir).arg("-s").arg(&action);
             if let Some(c) = conf_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 cmd.arg("-c").arg(c);
