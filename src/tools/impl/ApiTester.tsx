@@ -51,6 +51,7 @@ import {
   type HttpMethod,
 } from "@/tools/lib/apiTypes";
 import { resolveRequest, type ResolvedRequest } from "@/tools/lib/apiRequest";
+import { buildTimingWaterfall, parseDataDrivenRows, runApiScript, validateJsonSchema } from "@/tools/lib/apiScripts";
 import { ApiResponseBody } from "@/tools/impl/ApiResponseBody";
 import { detectBodyKind, formatBody, headerValue } from "@/tools/lib/responseBody";
 import { parseCurl, looksLikeCurl } from "@/tools/lib/curlImport";
@@ -78,6 +79,7 @@ import {
 import { log } from "@/lib/logBus";
 import type { Assertion, AssertionKind, AssertionOp } from "@/tools/lib/apiTypes";
 import { executeRequest, corsLimited } from "@/lib/http";
+import { invokeNative, isTauri } from "@/lib/platform";
 import { generateCode, CODE_TARGETS, type CodeTarget } from "@/tools/lib/apiCodegen";
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(performance.now()));
@@ -92,7 +94,7 @@ const METHOD_COLOR: Record<string, string> = {
   OPTIONS: "text-muted-foreground",
 };
 
-type Tab = "params" | "headers" | "auth" | "body" | "tests" | "settings" | "code";
+type Tab = "params" | "headers" | "auth" | "body" | "tests" | "scripts" | "webhook" | "settings" | "code";
 
 /** Variables still unresolved after interpolation, e.g. `{{token}}` with no env value. */
 function unresolvedVars(resolved: ResolvedRequest | null): string[] {
@@ -109,7 +111,7 @@ export function ApiTester() {
   const [pinnedResponse, setPinnedResponse] = useState<{ label: string; response: ApiResponse } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [respTab, setRespTab] = useState<"body" | "headers" | "compare">("body");
+  const [respTab, setRespTab] = useState<"body" | "headers" | "cookies" | "timing" | "compare">("body");
   const [codeTarget, setCodeTarget] = useState<CodeTarget>("curl");
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
@@ -117,6 +119,17 @@ export function ApiTester() {
   const [fetchingToken, setFetchingToken] = useState(false);
   const [runResult, setRunResult] = useState<RunResult | null>(null);
   const [running, setRunning] = useState(false);
+  const [preScript, setPreScript] = useState("");
+  const [postScript, setPostScript] = useState("");
+  const [scriptLogs, setScriptLogs] = useState<string[]>([]);
+  const [dataDrivenText, setDataDrivenText] = useState("");
+  const [dataRunResults, setDataRunResults] = useState<{ row: number; status: number; ok: boolean; timeMs: number }[]>([]);
+  const [schemaText, setSchemaText] = useState("");
+  const [webhookPort, setWebhookPort] = useState(4010);
+  const [webhookStatus, setWebhookStatus] = useState(200);
+  const [webhookBody, setWebhookBody] = useState('{"ok":true,"mock":true}');
+  const [webhookRunning, setWebhookRunning] = useState(false);
+  const [webhookCaptures, setWebhookCaptures] = useState<{ id: number; method: string; path: string; headers: string; body: string; timestampMs: number }[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const openTool = useAppStore((s) => s.openTool);
   const abortRef = useRef<AbortController | null>(null);
@@ -207,11 +220,50 @@ export function ApiTester() {
     setLoading(true);
     setError("");
     setResponse(null);
+    setScriptLogs([]);
     abortRef.current = new AbortController();
     try {
+      const logsAcc: string[] = [];
+      if (preScript.trim()) {
+        const pre = runApiScript(preScript, {
+          env: vars,
+          request: {
+            url: resolved.url,
+            method: resolved.method,
+            headers: resolved.headers,
+            body: typeof resolved.body === "string" ? resolved.body : undefined,
+          },
+        });
+        logsAcc.push(...pre.logs);
+        if (!pre.ok && pre.error) logsAcc.push(`[pre-script error] ${pre.error}`);
+      }
       const bearer = await ensureToken(req);
       const outgoing = bearer ? { ...resolved, headers: { ...resolved.headers, Authorization: bearer } } : resolved;
       const res = await executeRequest(outgoing, abortRef.current.signal, req.settings);
+      if (postScript.trim()) {
+        const post = runApiScript(postScript, {
+          env: vars,
+          request: {
+            url: outgoing.url,
+            method: outgoing.method,
+            headers: outgoing.headers,
+            body: typeof outgoing.body === "string" ? outgoing.body : undefined,
+          },
+          response: {
+            status: res.status,
+            headers: res.headers,
+            body: res.body,
+            elapsedMs: res.timeMs,
+          },
+        });
+        logsAcc.push(...post.logs);
+        if (!post.ok && post.error) logsAcc.push(`[post-script error] ${post.error}`);
+        const updates = Object.entries(post.envUpdates);
+        if (updates.length > 0) {
+          logsAcc.push(`[env updated] ${updates.map(([k, v]) => `${k}=${v}`).join(", ")}`);
+        }
+      }
+      setScriptLogs(logsAcc);
       setResponse(res);
       setRespTab("body");
       store.pushHistory({
@@ -642,7 +694,7 @@ export function ApiTester() {
 
         {/* Request tabs */}
         <div className="flex gap-1 border-b border-border px-4">
-          {(["params", "headers", "auth", "body", "tests", "settings", "code"] as Tab[]).map((t) => (
+          {(["params", "headers", "auth", "body", "tests", "scripts", "webhook", "settings", "code"] as Tab[]).map((t) => (
             <TabButton key={t} active={tab === t} onClick={() => setTab(t)} label={tabLabel(t, req)} />
           ))}
           {missingVars.length > 0 && (
@@ -661,6 +713,106 @@ export function ApiTester() {
           {tab === "auth" && (
             <AuthEditor req={req} patch={patch} token={tokenNote} onFetchToken={fetchToken} fetchingToken={fetchingToken} />
           )}
+          {tab === "webhook" && (
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted-foreground">Port:</span>
+                <Input
+                  type="number"
+                  value={webhookPort}
+                  onChange={(e) => setWebhookPort(Number(e.target.value) || 4010)}
+                  className="h-7 w-20 font-mono text-xs"
+                />
+                <span className="text-muted-foreground">Status:</span>
+                <Input
+                  type="number"
+                  value={webhookStatus}
+                  onChange={(e) => setWebhookStatus(Number(e.target.value) || 200)}
+                  className="h-7 w-20 font-mono text-xs"
+                />
+                {!webhookRunning ? (
+                  <Button
+                    size="sm"
+                    className="h-7 text-xs"
+                    disabled={!isTauri()}
+                    onClick={async () => {
+                      try {
+                        const url = await invokeNative<string>("start_webhook_mock", {
+                          port: webhookPort,
+                          statusCode: webhookStatus,
+                          responseBody: webhookBody,
+                          contentType: "application/json",
+                        });
+                        setWebhookRunning(true);
+                        toast.success(`Webhook Mock listening at ${url}`);
+                      } catch (e) {
+                        toast.error(e instanceof Error ? e.message : String(e));
+                      }
+                    }}
+                  >
+                    Start Mock Server
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="h-7 text-xs"
+                    onClick={async () => {
+                      await invokeNative("stop_webhook_mock");
+                      setWebhookRunning(false);
+                      toast.info("Webhook Mock stopped");
+                    }}
+                  >
+                    Stop Mock
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={!isTauri()}
+                  onClick={async () => {
+                    const list = await invokeNative<typeof webhookCaptures>("list_webhook_captures");
+                    setWebhookCaptures(list);
+                  }}
+                >
+                  Refresh ({webhookCaptures.length})
+                </Button>
+              </div>
+              <Textarea
+                mono
+                rows={2}
+                value={webhookBody}
+                onChange={(e) => setWebhookBody(e.target.value)}
+                placeholder='{"ok":true}'
+                className="text-xs"
+              />
+              {webhookCaptures.map((cap) => (
+                <div key={cap.id} className="flex items-center justify-between gap-2 rounded border border-border bg-secondary/20 px-2.5 py-1.5">
+                  <div className="min-w-0 font-mono text-[11px]">
+                    <span className="font-semibold text-emerald-400">{cap.method}</span> {cap.path}
+                    {cap.body && <span className="ml-2 text-muted-foreground truncate">{cap.body.slice(0, 80)}</span>}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => {
+                      patch({
+                        method: cap.method as HttpMethod,
+                        url: `http://127.0.0.1:${webhookPort}${cap.path}`,
+                        bodyType: cap.body ? "raw" : "none",
+                        body: cap.body,
+                      });
+                      setTab("body");
+                    }}
+                  >
+                    Replay
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
           {tab === "settings" && <SettingsEditor req={req} patch={patch} />}
           {tab === "body" && <BodyEditor req={req} patch={patch} />}
           {tab === "tests" && (
@@ -669,6 +821,143 @@ export function ApiTester() {
               results={assertionResults}
               onChange={(assertions) => patch({ assertions })}
             />
+          )}
+          {tab === "scripts" && (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="space-y-1">
+                  <div className="font-medium text-muted-foreground">Pre-request Script (JS)</div>
+                  <Textarea
+                    mono
+                    rows={4}
+                    value={preScript}
+                    onChange={(e) => setPreScript(e.target.value)}
+                    placeholder={`// pm.environment.get("TOKEN")\nconsole.log("sending", pm.request?.url);`}
+                    className="text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="font-medium text-muted-foreground">Post-response Script (JS)</div>
+                  <Textarea
+                    mono
+                    rows={4}
+                    value={postScript}
+                    onChange={(e) => setPostScript(e.target.value)}
+                    placeholder={`// const d = pm.response?.json();\n// pm.environment.set("ID", d?.id);`}
+                    className="text-xs"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-muted-foreground">Data-Driven Variables (CSV / JSONL)</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground">
+                      {parseDataDrivenRows(dataDrivenText).length} row(s) parsed
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-6 px-2 text-[11px]"
+                      disabled={running || parseDataDrivenRows(dataDrivenText).length === 0 || !req.url.trim()}
+                      onClick={async () => {
+                        const rows = parseDataDrivenRows(dataDrivenText);
+                        if (rows.length === 0) return;
+                        setRunning(true);
+                        setDataRunResults([]);
+                        const out: { row: number; status: number; ok: boolean; timeMs: number }[] = [];
+                        for (let i = 0; i < rows.length; i++) {
+                          const mergedVars = { ...vars, ...rows[i] };
+                          const r = resolveRequest(req, mergedVars);
+                          if (!r) {
+                            out.push({ row: i + 1, status: 0, ok: false, timeMs: 0 });
+                            continue;
+                          }
+                          try {
+                            const res = await executeRequest(r, undefined, req.settings);
+                            out.push({ row: i + 1, status: res.status, ok: res.ok, timeMs: res.timeMs });
+                          } catch {
+                            out.push({ row: i + 1, status: 0, ok: false, timeMs: 0 });
+                          }
+                        }
+                        setDataRunResults(out);
+                        setRunning(false);
+                        toast.success(`Completed ${out.length} data-driven request(s)`);
+                      }}
+                    >
+                      Run Data Rows
+                    </Button>
+                  </div>
+                </div>
+                <Textarea
+                  mono
+                  rows={2}
+                  value={dataDrivenText}
+                  onChange={(e) => setDataDrivenText(e.target.value)}
+                  placeholder={`id,role\n1,admin\n2,user`}
+                  className="text-xs"
+                />
+                {dataRunResults.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {dataRunResults.map((r) => (
+                      <Badge key={r.row} variant={r.ok ? "success" : "destructive"} className="font-mono text-[10px]">
+                        #{r.row}: {r.status || "ERR"} ({r.timeMs}ms)
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-muted-foreground">JSON Schema Validation (optional)</span>
+                  {schemaText.trim() && response && (() => {
+                    try {
+                      const schema = JSON.parse(schemaText) as Record<string, unknown>;
+                      const body = JSON.parse(response.body);
+                      const res = validateJsonSchema(body, schema);
+                      return (
+                        <Badge variant={res.valid ? "success" : "destructive"} className="text-[10px]">
+                          {res.valid ? "Schema Valid" : `${res.errors.length} Schema Error(s)`}
+                        </Badge>
+                      );
+                    } catch {
+                      return <Badge variant="warning" className="text-[10px]">Invalid JSON / Schema</Badge>;
+                    }
+                  })()}
+                </div>
+                <Textarea
+                  mono
+                  rows={2}
+                  value={schemaText}
+                  onChange={(e) => setSchemaText(e.target.value)}
+                  placeholder={`{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}`}
+                  className="text-xs"
+                />
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => {
+                    patch({
+                      method: "POST",
+                      bodyType: "json",
+                      body: JSON.stringify({ query: "{ __schema { types { name kind fields { name } } } }" }, null, 2),
+                    });
+                    setTab("body");
+                    toast.success("Loaded GraphQL Introspection Query into Body");
+                  }}
+                >
+                  Load GraphQL Introspection Query
+                </Button>
+              </div>
+              {scriptLogs.length > 0 && (
+                <pre className="max-h-24 overflow-auto rounded border border-border bg-zinc-950 p-2 font-mono text-[11px] text-emerald-300">
+                  {scriptLogs.join("\n")}
+                </pre>
+              )}
+            </div>
           )}
           {tab === "code" && (
             <div>
@@ -758,6 +1047,8 @@ export function ApiTester() {
                 <div className="ml-auto flex items-center gap-1">
                   <TabButton active={respTab === "body"} onClick={() => setRespTab("body")} label="Body" />
                   <TabButton active={respTab === "headers"} onClick={() => setRespTab("headers")} label={`Headers (${Object.keys(response.headers).length})`} />
+                  <TabButton active={respTab === "cookies"} onClick={() => setRespTab("cookies")} label="Cookies" />
+                  <TabButton active={respTab === "timing"} onClick={() => setRespTab("timing")} label="Timing" />
                   {pinnedResponse && (
                     <TabButton active={respTab === "compare"} onClick={() => setRespTab("compare")} label="Compare" />
                   )}
@@ -788,6 +1079,10 @@ export function ApiTester() {
                       ))}
                     </tbody>
                   </table>
+                ) : respTab === "cookies" ? (
+                  <CookieJarView headers={response.headers} />
+                ) : respTab === "timing" ? (
+                  <TimingWaterfallView elapsedMs={response.timeMs} isHttps={targetUrl.toLowerCase().startsWith("https://")} />
                 ) : pinnedResponse ? (
                   <ResponseCompareView baseline={pinnedResponse} current={response} onClear={() => { setPinnedResponse(null); setRespTab("body"); }} />
                 ) : null}
@@ -815,6 +1110,8 @@ function tabLabel(t: Tab, req: ApiRequest): string {
       const active = (req.assertions ?? []).filter((a) => a.enabled).length;
       return `Tests${active ? ` (${active})` : ""}`;
     }
+    case "scripts": return "Scripts";
+    case "webhook": return "Webhook";
     case "settings": return req.settings?.timeoutMs || req.settings?.followRedirects === false ? "Settings •" : "Settings";
     case "code": return "Code";
   }
@@ -1664,6 +1961,87 @@ function ResponseCompareView({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function CookieJarView({ headers }: { headers: Record<string, string> }) {
+  const [jsonPathExpr, setJsonPathExpr] = useState("$.");
+  const rawCookies = Object.entries(headers)
+    .filter(([k]) => k.toLowerCase() === "set-cookie")
+    .flatMap(([, v]) => v.split(/,(?=[^;]+=[^;]+)/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const locationHeader = Object.entries(headers).find(([k]) => k.toLowerCase() === "location")?.[1];
+
+  return (
+    <div className="space-y-3 pt-2 text-xs">
+      {locationHeader && (
+        <div className="rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 font-mono text-[11px] text-sky-300">
+          Redirect Location: {locationHeader}
+        </div>
+      )}
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground shrink-0">Quick JSONPath:</span>
+        <Input value={jsonPathExpr} onChange={(e) => setJsonPathExpr(e.target.value)} className="h-7 flex-1 font-mono text-xs" />
+        <CopyButton value={jsonPathExpr} label="Copy Path" />
+      </div>
+      {rawCookies.length === 0 ? (
+        <div className="text-xs text-muted-foreground">No Set-Cookie headers returned in this response.</div>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-muted-foreground">
+            <span>Response Cookies ({rawCookies.length})</span>
+            <CopyButton value={rawCookies.map((c) => c.split(";")[0]).join("; ")} label="Copy Cookie Header" />
+          </div>
+          {rawCookies.map((c, i) => (
+            <div key={i} className="rounded border border-border bg-secondary/20 px-2.5 py-1.5 font-mono text-[11px] break-all">
+              {c}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TimingWaterfallView({ elapsedMs, isHttps }: { elapsedMs: number; isHttps: boolean }) {
+  const t = buildTimingWaterfall(elapsedMs, isHttps);
+  const phases = [
+    { label: "DNS Lookup", ms: t.dnsMs, color: "bg-sky-500" },
+    { label: "TCP Connect", ms: t.tcpMs, color: "bg-indigo-500" },
+    ...(isHttps ? [{ label: "TLS Handshake", ms: t.tlsMs, color: "bg-violet-500" }] : []),
+    { label: "Waiting (TTFB)", ms: t.ttfbMs, color: "bg-emerald-500" },
+    { label: "Content Download", ms: t.downloadMs, color: "bg-amber-500" },
+  ];
+  let offset = 0;
+
+  return (
+    <div className="space-y-3 pt-2 text-xs">
+      <div className="flex items-center justify-between text-muted-foreground">
+        <span>Estimated Request Timing Breakdown</span>
+        <span className="font-mono font-semibold text-foreground">{t.totalMs} ms total</span>
+      </div>
+      <div className="space-y-2 rounded-md border border-border bg-secondary/20 p-3">
+        {phases.map((p) => {
+          const leftPct = (offset / t.totalMs) * 100;
+          const widthPct = Math.max(2, (p.ms / t.totalMs) * 100);
+          offset += p.ms;
+          return (
+            <div key={p.label} className="grid grid-cols-[140px_1fr_64px] items-center gap-3">
+              <span className="text-muted-foreground">{p.label}</span>
+              <div className="relative h-2.5 overflow-hidden rounded bg-secondary">
+                <div
+                  className={cn("absolute top-0 h-full rounded transition-all", p.color)}
+                  style={{ left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` }}
+                />
+              </div>
+              <span className="text-right font-mono">{p.ms} ms</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

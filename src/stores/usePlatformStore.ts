@@ -66,6 +66,7 @@ export type IntegrationPayload =
   | {
       kind: "open-terminal";
       cwd: string;
+      command?: string;
     };
 
 const SECRET_RE = /(password|secret|token|api[_-]?key|authorization|ssn)\s*[:=]\s*["']?([^\s"',;}]+)/gi;

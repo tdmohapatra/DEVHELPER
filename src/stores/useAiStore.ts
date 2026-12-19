@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { aiVaultKey, vaultDeleteSecret, vaultGetSecret, vaultSetSecret } from "@/lib/vault";
 
-export type AiProvider = "ollama" | "openai" | "anthropic" | "gemini" | "groq" | "deepseek" | "openrouter" | "mistral";
+export type AiProvider = "ollama" | "openai" | "anthropic" | "gemini" | "groq" | "deepseek" | "openrouter" | "mistral" | "custom";
 
 export interface AiChatMessage {
   id: string;
@@ -37,6 +37,7 @@ export const AI_PROVIDER_MODELS: Record<AiProvider, string[]> = {
   deepseek: ["deepseek-chat", "deepseek-reasoner"],
   openrouter: ["anthropic/claude-3.5-sonnet", "google/gemini-2.0-flash-001", "openai/gpt-4o", "deepseek/deepseek-r1", "meta-llama/llama-3.3-70b-instruct"],
   mistral: ["mistral-large-latest", "codestral-latest", "mistral-small-latest"],
+  custom: ["local-model", "gpt-4o-mini"],
 };
 
 interface AiState {
@@ -58,6 +59,10 @@ interface AiState {
   openrouterModel: string;
   mistralKey: string;
   mistralModel: string;
+  customBaseUrl: string;
+  customKey: string;
+  customModel: string;
+  customHeaders: string;
   temperature: number;
   maxTokens: number;
   /** True when keys were hydrated from DPAPI vault. */
@@ -104,6 +109,10 @@ export const useAiStore = create<AiState>()(
       openrouterModel: "anthropic/claude-3.5-sonnet",
       mistralKey: "",
       mistralModel: "mistral-large-latest",
+      customBaseUrl: "http://localhost:1234/v1",
+      customKey: "",
+      customModel: "local-model",
+      customHeaders: "",
       temperature: 0.3,
       maxTokens: 4096,
       vaultHydrated: false,
@@ -122,6 +131,7 @@ export const useAiStore = create<AiState>()(
         else if (provider === "deepseek") set({ deepseekKey: clean });
         else if (provider === "openrouter") set({ openrouterKey: clean });
         else if (provider === "mistral") set({ mistralKey: clean });
+        else if (provider === "custom") set({ customKey: clean });
 
         const vKey = aiVaultKey(provider);
         if (clean) await vaultSetSecret(vKey, clean);
@@ -130,7 +140,7 @@ export const useAiStore = create<AiState>()(
 
       hydrateVaultKeys: async () => {
         if (get().vaultHydrated) return;
-        const [oa, an, ge, gr, ds, or, mi] = await Promise.all([
+        const [oa, an, ge, gr, ds, or, mi, cu] = await Promise.all([
           vaultGetSecret(aiVaultKey("openai")).catch(() => null),
           vaultGetSecret(aiVaultKey("anthropic")).catch(() => null),
           vaultGetSecret(aiVaultKey("gemini")).catch(() => null),
@@ -138,6 +148,7 @@ export const useAiStore = create<AiState>()(
           vaultGetSecret(aiVaultKey("deepseek")).catch(() => null),
           vaultGetSecret(aiVaultKey("openrouter")).catch(() => null),
           vaultGetSecret(aiVaultKey("mistral")).catch(() => null),
+          vaultGetSecret(aiVaultKey("custom")).catch(() => null),
         ]);
         set((s) => ({
           openaiKey: oa ?? s.openaiKey,
@@ -147,6 +158,7 @@ export const useAiStore = create<AiState>()(
           deepseekKey: ds ?? s.deepseekKey,
           openrouterKey: or ?? s.openrouterKey,
           mistralKey: mi ?? s.mistralKey,
+          customKey: cu ?? s.customKey,
           vaultHydrated: true,
         }));
       },
@@ -161,6 +173,7 @@ export const useAiStore = create<AiState>()(
         if (s.provider === "deepseek") return s.deepseekModel;
         if (s.provider === "openrouter") return s.openrouterModel;
         if (s.provider === "mistral") return s.mistralModel;
+        if (s.provider === "custom") return s.customModel;
         return "";
       },
 
@@ -173,6 +186,7 @@ export const useAiStore = create<AiState>()(
         if (s.provider === "deepseek") return s.deepseekKey;
         if (s.provider === "openrouter") return s.openrouterKey;
         if (s.provider === "mistral") return s.mistralKey;
+        if (s.provider === "custom") return s.customKey;
         return "";
       },
 
@@ -186,6 +200,7 @@ export const useAiStore = create<AiState>()(
         if (s.provider === "deepseek") return !!s.deepseekKey && !!s.deepseekModel;
         if (s.provider === "openrouter") return !!s.openrouterKey && !!s.openrouterModel;
         if (s.provider === "mistral") return !!s.mistralKey && !!s.mistralModel;
+        if (s.provider === "custom") return !!s.customBaseUrl.trim() && !!s.customModel.trim();
         return false;
       },
 
@@ -272,6 +287,9 @@ export const useAiStore = create<AiState>()(
         deepseekModel: s.deepseekModel,
         openrouterModel: s.openrouterModel,
         mistralModel: s.mistralModel,
+        customBaseUrl: s.customBaseUrl,
+        customModel: s.customModel,
+        customHeaders: s.customHeaders,
         temperature: s.temperature,
         maxTokens: s.maxTokens,
         conversations: s.conversations,

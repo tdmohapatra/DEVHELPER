@@ -79,7 +79,7 @@ export function ToolShell({ toolId, title, description, requiresNative, children
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
           <ToolBackgroundVisualization toolId={toolId} category={toolMeta?.category} fullBleed={fullBleed} />
-          <div className={cn("relative z-10 h-full w-full", fullBleed ? "overflow-hidden" : "overflow-auto p-6")}>{children}</div>
+          <div className={cn("relative z-10 h-full w-full animate-tool-enter", fullBleed ? "overflow-hidden" : "overflow-auto p-6")}>{children}</div>
         </div>
         <ContextualAiDrawer toolId={toolId} toolTitle={title} toolDescription={description} />
       </div>

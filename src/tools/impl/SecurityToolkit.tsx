@@ -64,6 +64,7 @@ interface TlsInfo {
 
 export function SecurityToolkit() {
   const [tab, setTab] = useState<Tab>("encoders");
+  const [localCertDomain, setLocalCertDomain] = useState("localhost *.local");
 
   // Encoders/Decoders
   const [codec, setCodec] = useState<Codec>("base64");
@@ -463,6 +464,42 @@ export function SecurityToolkit() {
               </div>
             </div>
           )}
+
+          <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold">Local Dev SSL/TLS Certificate Generator</span>
+              <Input
+                value={localCertDomain}
+                onChange={(e) => setLocalCertDomain(e.target.value)}
+                placeholder="localhost *.local"
+                className="h-7 w-56 font-mono text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-3 text-xs">
+              {[
+                {
+                  label: "mkcert (Recommended)",
+                  cmd: `mkcert -install && mkcert ${localCertDomain}`,
+                },
+                {
+                  label: "OpenSSL Self-Signed",
+                  cmd: `openssl req -x509 -newkey rsa:2048 -nodes -keyout dev.key -out dev.crt -days 365 -subj "/CN=${localCertDomain.split(" ")[0] || "localhost"}"`,
+                },
+                {
+                  label: "PowerShell (Windows Store)",
+                  cmd: `New-SelfSignedCertificate -DnsName "${localCertDomain.split(" ")[0] || "localhost"}" -CertStoreLocation "cert:\\LocalMachine\\My"`,
+                },
+              ].map((item) => (
+                <div key={item.label} className="space-y-1 rounded border border-border/60 bg-secondary/20 p-2">
+                  <div className="flex items-center justify-between font-medium">
+                    <span>{item.label}</span>
+                    <CopyButton value={item.cmd} label="Copy" />
+                  </div>
+                  <pre className="overflow-auto font-mono text-[10px] text-muted-foreground whitespace-pre-wrap break-all">{item.cmd}</pre>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 

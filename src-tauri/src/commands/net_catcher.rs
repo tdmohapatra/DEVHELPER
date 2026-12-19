@@ -75,10 +75,33 @@ pub struct TcpInner {
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookCapture {
+    pub id: u64,
+    pub method: String,
+    pub path: String,
+    pub headers: String,
+    pub body: String,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Default)]
+pub struct WebhookInner {
+    pub port: Option<u16>,
+    pub status_code: u16,
+    pub response_body: String,
+    pub content_type: String,
+    pub captures: Vec<WebhookCapture>,
+    pub next_id: u64,
+    pub shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
 #[derive(Default, Clone)]
 pub struct NetCatcherState {
     pub smtp: Arc<Mutex<SmtpInner>>,
     pub tcp: Arc<Mutex<TcpInner>>,
+    pub webhook: Arc<Mutex<WebhookInner>>,
 }
 
 fn now_ms() -> u64 {
@@ -565,6 +588,115 @@ pub fn list_tcp_captures(state: tauri::State<'_, NetCatcherState>) -> Result<Vec
 #[tauri::command]
 pub fn clear_tcp_captures(state: tauri::State<'_, NetCatcherState>) -> Result<(), String> {
     let mut g = state.tcp.lock().map_err(|_| "TCP lock poisoned".to_string())?;
+    g.captures.clear();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_webhook_mock(
+    state: tauri::State<'_, NetCatcherState>,
+    port: u16,
+    status_code: Option<u16>,
+    response_body: Option<String>,
+    content_type: Option<String>,
+) -> Result<String, String> {
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("Cannot bind webhook mock on 127.0.0.1:{port}: {e}"))?;
+
+    let (tx, mut rx) = oneshot::channel::<()>();
+    {
+        let mut g = state.webhook.lock().map_err(|_| "Webhook lock poisoned".to_string())?;
+        if let Some(prev) = g.shutdown_tx.take() {
+            let _ = prev.send(());
+        }
+        g.port = Some(port);
+        g.status_code = status_code.unwrap_or(200);
+        g.response_body = response_body.unwrap_or_else(|| r#"{"ok":true,"mock":true}"#.to_string());
+        g.content_type = content_type.unwrap_or_else(|| "application/json".to_string());
+        g.shutdown_tx = Some(tx);
+    }
+
+    let shared = state.webhook.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break; };
+                    let shared_conn = shared.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let mut buf = vec![0u8; 65536];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 { return; }
+                        let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+                        let mut lines = head.lines();
+                        let req_line = lines.next().unwrap_or("GET / HTTP/1.1");
+                        let mut parts = req_line.split_whitespace();
+                        let method = parts.next().unwrap_or("GET").to_string();
+                        let path = parts.next().unwrap_or("/").to_string();
+                        let headers = lines.collect::<Vec<_>>().join("\n");
+
+                        let (status, resp_body, ctype) = {
+                            let mut g = match shared_conn.lock() {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                            g.next_id += 1;
+                            let id = g.next_id;
+                            g.captures.insert(0, WebhookCapture {
+                                id,
+                                method,
+                                path,
+                                headers,
+                                body: body.to_string(),
+                                timestamp_ms: now_ms(),
+                            });
+                            g.captures.truncate(100);
+                            (g.status_code, g.response_body.clone(), g.content_type.clone())
+                        };
+
+                        let http_resp = format!(
+                            "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = stream.write_all(http_resp.as_bytes()).await;
+                    });
+                }
+            }
+        }
+        if let Ok(mut g) = shared.lock() {
+            g.port = None;
+            g.shutdown_tx = None;
+        }
+    });
+
+    Ok(format!("http://127.0.0.1:{port}"))
+}
+
+#[tauri::command]
+pub fn stop_webhook_mock(state: tauri::State<'_, NetCatcherState>) -> Result<(), String> {
+    let tx = {
+        let mut g = state.webhook.lock().map_err(|_| "Webhook lock poisoned".to_string())?;
+        g.port = None;
+        g.shutdown_tx.take()
+    };
+    if let Some(ch) = tx {
+        let _ = ch.send(());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_webhook_captures(state: tauri::State<'_, NetCatcherState>) -> Result<Vec<WebhookCapture>, String> {
+    let g = state.webhook.lock().map_err(|_| "Webhook lock poisoned".to_string())?;
+    Ok(g.captures.clone())
+}
+
+#[tauri::command]
+pub fn clear_webhook_captures(state: tauri::State<'_, NetCatcherState>) -> Result<(), String> {
+    let mut g = state.webhook.lock().map_err(|_| "Webhook lock poisoned".to_string())?;
     g.captures.clear();
     Ok(())
 }

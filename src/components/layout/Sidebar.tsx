@@ -29,6 +29,8 @@ export function Sidebar() {
   const openGroups = useAppStore((s) => s.openGroups);
   const toggleGroup = useAppStore((s) => s.toggleGroup);
   const setGroupOpen = useAppStore((s) => s.setGroupOpen);
+  const hiddenCategories = useAppStore((s) => s.hiddenCategories);
+  const hiddenTools = useAppStore((s) => s.hiddenTools);
   const hoverEnabled = useSoundStore((s) => s.hoverEnabled);
   const setSound = useSoundStore((s) => s.set);
 
@@ -37,8 +39,14 @@ export function Sidebar() {
   const activeToolId = view.kind === "tool" ? view.toolId : null;
 
   const groups = useMemo(
-    () => CATEGORIES.map((cat) => ({ cat, tools: toolsByCategory(cat.id) })).filter((g) => g.tools.length > 0),
-    [],
+    () =>
+      CATEGORIES.filter((cat) => !hiddenCategories.includes(cat.id))
+        .map((cat) => ({
+          cat,
+          tools: toolsByCategory(cat.id).filter((t) => !hiddenTools.includes(t.id)),
+        }))
+        .filter((g) => g.tools.length > 0),
+    [hiddenCategories, hiddenTools],
   );
 
   /** Open the group holding the current tool, so the selection is never hidden. */

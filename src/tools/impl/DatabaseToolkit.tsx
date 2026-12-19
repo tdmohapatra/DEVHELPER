@@ -89,6 +89,7 @@ import {
   formatterDialect,
   selectPreviewSql,
   sqlCompletions,
+  statementSpans,
   sqlMarkers,
 } from "@/tools/lib/sqlEditor";
 import { formatSql } from "@/tools/lib/sql";
@@ -107,7 +108,7 @@ import {
   toInsert,
 } from "@/tools/lib/dbCodegen";
 
-type Tab = "explorer" | "query" | "health" | "diff";
+type Tab = "explorer" | "query" | "health" | "diff" | "backup";
 type CodeGen = "csharp-class" | "csharp-record" | "ef-entity" | "ts-interface" | "json";
 
 const OBJECT_ICON = { table: Table2, view: Eye, procedure: FunctionSquare, function: FunctionSquare } as const;
@@ -235,6 +236,16 @@ export function DatabaseToolkit() {
   const [tab, setTab] = useState<Tab>("query");
   const [objects, setObjects] = useState<DbObject[]>([]);
   const [objFilter, setObjFilter] = useState("");
+  const [objKindFilter, setObjKindFilter] = useState<"all" | DbObject["kind"]>("all");
+  const [pinnedObjects, setPinnedObjects] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("devhelper:db:pinnedObjects");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [sql, setSql] = useState("SELECT 1;");
   const [sqlTabs, setSqlTabs] = useState<{ id: string; title: string; sql: string; result: QueryResult | null }[]>([
     { id: "q1", title: "Query 1", sql: "SELECT 1;", result: null },
@@ -242,7 +253,12 @@ export function DatabaseToolkit() {
   const [activeQueryTabId, setActiveQueryTabId] = useState("q1");
   const [fullscreen, setFullscreen] = useState(false);
   const [maxRows, setMaxRows] = useState(1000);
+  const [queryTimeoutSecs, setQueryTimeoutSecs] = useState(30);
+  const [sqlParamsText, setSqlParamsText] = useState("");
+  const [envFilter, setEnvFilter] = useState("ALL");
+  const [activeSchema, setActiveSchema] = useState("");
   const [result, setResult] = useState<QueryResult | null>(null);
+  const [batchResults, setBatchResults] = useState<{ sql: string; result: QueryResult }[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<null | "test" | "objects" | "query">(null);
   const [confirmRisk, setConfirmRisk] = useState(false);
@@ -538,8 +554,13 @@ export function DatabaseToolkit() {
 
   async function runQuery() {
     if (!active || !isTauri()) return;
+    const effectiveSql = bindSqlParams(sql, sqlParamsText);
+    if (active.readOnly && !/^\s*(SELECT|WITH|SHOW|EXPLAIN|DESCRIBE|PRAGMA)\b/i.test(effectiveSql)) {
+      toast.error("Read-only mode is enabled for this connection — only SELECT/EXPLAIN/SHOW queries are allowed.");
+      return;
+    }
     // Safe mode blocks any write/DDL outright.
-    if (active.safeMode && isWriteSql(sql)) {
+    if (active.safeMode && isWriteSql(effectiveSql)) {
       toast.error("Safe mode is on for this connection — writes and schema changes are blocked.");
       return;
     }
@@ -550,7 +571,7 @@ export function DatabaseToolkit() {
     }
     // A single windowless SELECT can be walked page by page instead of being cut
     // off at Max rows. Anything else runs exactly as written.
-    const q = pageableStatement(sql);
+    const q = pageableStatement(effectiveSql);
     const token = ++runToken.current;
     setResultKey((k) => k + 1);
     setPaged(q);
@@ -560,11 +581,35 @@ export function DatabaseToolkit() {
     setBusy("query");
     setError("");
     setResult(null);
+    setBatchResults([]);
     try {
+      const spans = statementSpans(effectiveSql);
+      if (spans.length > 1) {
+        const collected: { sql: string; result: QueryResult }[] = [];
+        for (const sp of spans) {
+          if (runToken.current !== token) return;
+          const r = await invokeNative<QueryResult>("db_query", {
+            engine: active.engine,
+            connStr: connString(),
+            sql: sp.text,
+            maxRows,
+          });
+          collected.push({ sql: sp.text, result: r });
+        }
+        if (runToken.current !== token) return;
+        setBatchResults(collected);
+        const lastRes = collected[collected.length - 1]?.result ?? null;
+        setResult(lastRes);
+        setSqlTabs((prev) => prev.map((t) => (t.id === activeQueryTabId ? { ...t, sql, result: lastRes } : t)));
+        setConfirmRisk(false);
+        mark(active.id, { state: "ok", version: activeStatus.version });
+        return;
+      }
+
       const r = await invokeNative<QueryResult>("db_query", {
         engine: active.engine,
         connStr: connString(),
-        sql: q ? pagedSql(active.engine, q, 0, maxRows) : sql,
+        sql: q ? pagedSql(active.engine, q, 0, maxRows) : effectiveSql,
         maxRows,
       });
       if (runToken.current !== token) return;
@@ -590,6 +635,38 @@ export function DatabaseToolkit() {
       setError(msg);
       setPaged(null);
       pushHistory({ connId: active.id, sql, ok: false });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function runTx(commit: boolean) {
+    if (!active || !isTauri()) return;
+    const effectiveSql = bindSqlParams(sql, sqlParamsText);
+    if (active.readOnly && !/^\s*(SELECT|WITH|SHOW|EXPLAIN|DESCRIBE|PRAGMA)\b/i.test(effectiveSql)) {
+      toast.error("Read-only mode is enabled for this connection.");
+      return;
+    }
+    if (active.safeMode && commit && isWriteSql(effectiveSql)) {
+      toast.error("Safe mode is on — committed writes are blocked (use Tx: Rollback for dry-run).");
+      return;
+    }
+    const spans = statementSpans(effectiveSql);
+    if (spans.length === 0) return;
+    setBusy("query");
+    setError("");
+    try {
+      const r = await invokeNative<QueryResult>("db_tx_run", {
+        engine: active.engine,
+        connStr: connString(),
+        statements: spans.map((s) => s.text),
+        commit,
+        maxRows,
+      });
+      setResult(r);
+      toast.success(commit ? "Transaction committed" : "Transaction rolled back (dry-run)");
+    } catch (e) {
+      setError(String(e));
     } finally {
       setBusy(null);
     }
@@ -740,7 +817,19 @@ export function DatabaseToolkit() {
   }
 
 
-  const filteredObjects = objects.filter((o) => o.name.toLowerCase().includes(objFilter.toLowerCase()));
+  const togglePinObject = (key: string) => {
+    setPinnedObjects((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [key, ...prev].slice(0, 30);
+      try { localStorage.setItem("devhelper:db:pinnedObjects", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+
+  const filteredObjects = objects.filter(
+    (o) =>
+      (objKindFilter === "all" || o.kind === objKindFilter) &&
+      o.name.toLowerCase().includes(objFilter.toLowerCase()),
+  );
 
   const groupedObjects = useMemo(() => {
     const groups: Record<DbObject["kind"], DbObject[]> = { table: [], view: [], procedure: [], function: [] };
@@ -878,7 +967,26 @@ export function DatabaseToolkit() {
             )}
 
             {connections.length === 0 && <p className="text-xs text-muted-foreground">No connections yet.</p>}
-            {connections.map((c) => {
+            {connections.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {["ALL", "LOCAL", "DEV", "QA", "PROD"].map((env) => (
+                  <button
+                    key={env}
+                    type="button"
+                    onClick={() => setEnvFilter(env)}
+                    className={cn(
+                      "rounded border px-1.5 py-0.5 text-[10px]",
+                      envFilter === env ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {env}
+                  </button>
+                ))}
+              </div>
+            )}
+            {connections
+              .filter((c) => envFilter === "ALL" || (c.environment || (c.isProduction ? "PROD" : "LOCAL")).toUpperCase() === envFilter)
+              .map((c) => {
               const eng = DB_ENGINES.find((e) => e.id === c.engine);
               const isVaulted = vaultedIds.includes(c.id);
               return (
@@ -975,7 +1083,29 @@ export function DatabaseToolkit() {
                     </button>
                   </Badge>
                 )}
-                <div className="ml-auto flex gap-1">
+                <div className="ml-auto flex flex-wrap items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={active.readOnly ? "destructive" : "outline"}
+                    className="h-7 px-2 text-[11px]"
+                    title="Toggle hard read-only mode (only SELECT/EXPLAIN/SHOW allowed)"
+                    onClick={() => upsert({ ...active, readOnly: !active.readOnly })}
+                  >
+                    {active.readOnly ? "Read-Only ON" : "Read-Only"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-[11px]"
+                    title="Open Test Data Generator to generate seed rows"
+                    onClick={() => useAppStore.getState().openTool("test-data-generator")}
+                  >
+                    Seed Data
+                  </Button>
+                  <CopyButton value={formatConnStringAs(active, "cli")} label="CLI" />
+                  <CopyButton value={formatConnStringAs(active, "ado")} label="ADO.NET" />
+                  <CopyButton value={formatConnStringAs(active, "jdbc")} label="JDBC" />
+                  <CopyButton value={formatConnStringAs(active, "ef")} label="EF" />
                   <Button size="sm" variant="outline" disabled={!isTauri() || busy !== null || needsPassword} onClick={() => testConn(active)}>
                     <Plug /> Test
                   </Button>
@@ -1076,7 +1206,7 @@ export function DatabaseToolkit() {
 
               {/* Tabs */}
               <div className="flex gap-1 border-b border-border">
-                {(["query", "explorer", "health", "diff"] as const).map((t) => (
+                {(["query", "explorer", "health", "diff", "backup"] as const).map((t) => (
                   <button
                     key={t}
                     onClick={() => { setTab(t); if (t === "explorer" && objects.length === 0) loadObjects(); }}
@@ -1093,6 +1223,20 @@ export function DatabaseToolkit() {
                     <Input value={objFilter} onChange={(e) => setObjFilter(e.target.value)} placeholder="Filter tables, views, procedures…" className="max-w-xs" />
                     <Button size="sm" variant="outline" disabled={!isTauri() || busy !== null || needsPassword} onClick={loadObjects}>
                       <RefreshCw className={cn(busy === "objects" && "animate-spin")} /> Refresh
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={objects.length === 0}
+                      onClick={() => {
+                        const ddl = objects
+                          .map((o) => `-- ${o.kind.toUpperCase()}: ${o.schema ? `${o.schema}.` : ""}${o.name}`)
+                          .join("\n");
+                        downloadText(`${active.database || "schema"}-ddl.sql`, ddl, "text/sql");
+                        toast.success(`Exported DDL manifest for ${objects.length} objects`);
+                      }}
+                    >
+                      <Download className="size-3.5" /> Export DDL
                     </Button>
                     <Button
                       size="sm"
@@ -1171,18 +1315,52 @@ export function DatabaseToolkit() {
                 <DbMonitor engine={active.engine} runSql={runSql} onOpenInEditor={loadSnippet} />
               ) : tab === "diff" ? (
                 <DbSchemaDiff />
+              ) : tab === "backup" ? (
+                <DbBackupAndImport engine={active.engine} database={active.database || "app_db"} onLoadSql={(s) => loadSnippet(s, "Backup / Import SQL")} />
               ) : (
                 <div className="grid min-h-0 flex-1 gap-3" style={{ gridTemplateColumns: explorerOpen ? "240px 1fr" : "1fr" }}>
                   {/* Expandable/Collapsible Schema Explorer Tree alongside Query Editor */}
                   {explorerOpen && (
                     <div className="flex min-h-0 flex-col overflow-hidden rounded-md border border-border bg-card/30">
-                      <div className="flex items-center gap-1 border-b border-border p-2">
-                        <Input value={objFilter} onChange={(e) => setObjFilter(e.target.value)} placeholder="Filter schema…" className="h-7 text-xs" />
-                        <Button size="icon" variant="ghost" className="size-7 shrink-0" disabled={!isTauri() || busy !== null || needsPassword} onClick={loadObjects} title="Refresh objects">
-                          <RefreshCw className={cn("size-3.5", busy === "objects" && "animate-spin")} />
-                        </Button>
+                      <div className="border-b border-border p-2 space-y-1.5">
+                        <div className="flex items-center gap-1">
+                          <Input value={objFilter} onChange={(e) => setObjFilter(e.target.value)} placeholder="Filter schema…" className="h-7 text-xs" />
+                          <Button size="icon" variant="ghost" className="size-7 shrink-0" disabled={!isTauri() || busy !== null || needsPassword} onClick={loadObjects} title="Refresh objects">
+                            <RefreshCw className={cn("size-3.5", busy === "objects" && "animate-spin")} />
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {([["all", "All"], ["table", "Tbl"], ["view", "View"], ["procedure", "Proc"], ["function", "Fn"]] as const).map(([k, lbl]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => setObjKindFilter(k)}
+                              className={cn(
+                                "rounded px-1.5 py-0.5 text-[10px] border transition-colors",
+                                objKindFilter === k ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                       <div className="flex-1 overflow-y-auto p-1.5 text-xs">
+                        {pinnedObjects.length > 0 && filteredObjects.some((o) => pinnedObjects.includes(`${o.schema ?? ""}.${o.name}`)) && (
+                          <div className="mb-2 border-b border-border/60 pb-1">
+                            <div className="px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-amber-400">Pinned</div>
+                            {filteredObjects
+                              .filter((o) => pinnedObjects.includes(`${o.schema ?? ""}.${o.name}`))
+                              .map((o, i) => (
+                                <div key={`pin-${o.schema}.${o.name}-${i}`} className="group flex items-center gap-1 rounded px-2 py-1 hover:bg-secondary/60">
+                                  <button onClick={() => { setDetails(o); setTab("explorer"); }} className="min-w-0 flex-1 truncate text-left">
+                                    {o.schema ? `${o.schema}.` : ""}{o.name}
+                                  </button>
+                                  <button onClick={() => togglePinObject(`${o.schema ?? ""}.${o.name}`)} className="text-amber-400 text-[10px]" title="Unpin">★</button>
+                                </div>
+                              ))}
+                          </div>
+                        )}
                         {(["table", "view", "procedure", "function"] as const).map((kind) => {
                           const items = groupedObjects[kind];
                           if (items.length === 0) return null;
@@ -1206,6 +1384,13 @@ export function DatabaseToolkit() {
                                     title={`Inspect ${o.schema ? `${o.schema}.` : ""}${o.name}`}
                                   >
                                     {o.schema ? `${o.schema}.` : ""}{o.name}
+                                  </button>
+                                  <button
+                                    onClick={() => togglePinObject(`${o.schema ?? ""}.${o.name}`)}
+                                    className={cn("opacity-0 group-hover:opacity-100 text-[10px]", pinnedObjects.includes(`${o.schema ?? ""}.${o.name}`) && "opacity-100 text-amber-400")}
+                                    title="Pin object"
+                                  >
+                                    {pinnedObjects.includes(`${o.schema ?? ""}.${o.name}`) ? "★" : "☆"}
                                   </button>
                                   {(o.kind === "table" || o.kind === "view") && (
                                     <button
@@ -1345,7 +1530,39 @@ export function DatabaseToolkit() {
                       >
                         <Activity className="size-3.5" /> Explain
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!isTauri() || busy !== null || needsPassword || !engineReady(active.engine)}
+                        onClick={() => void runTx(false)}
+                        title="Execute in a transaction and ROLLBACK (safe dry-run)"
+                      >
+                        Tx: Rollback
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!isTauri() || busy !== null || needsPassword || !engineReady(active.engine)}
+                        onClick={() => void runTx(true)}
+                        title="Execute in a transaction and COMMIT"
+                      >
+                        Tx: Commit
+                      </Button>
                       <DbSnippetPicker engine={active.engine} onInsert={loadSnippet} />
+                      <Input
+                        value={activeSchema}
+                        onChange={(e) => setActiveSchema(e.target.value)}
+                        placeholder="Schema (e.g. dbo, public)"
+                        className="h-8 w-36 font-mono text-xs"
+                        title="Target schema for quick reference"
+                      />
+                      <Input
+                        value={sqlParamsText}
+                        onChange={(e) => setSqlParamsText(e.target.value)}
+                        placeholder="Params: @id=1, $1='ok'"
+                        className="h-8 w-44 font-mono text-xs"
+                        title="Bind @p or $1 parameters before running"
+                      />
                       {previousSql !== null && (
                         <Button
                           size="sm"
@@ -1372,12 +1589,58 @@ export function DatabaseToolkit() {
                       {connHistory.length > 0 && (
                         <Button size="sm" variant="ghost" title="Clear history" onClick={() => clearHistory(active.id)}><Trash2 /></Button>
                       )}
-                      <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-                        Max rows
-                        <Input type="number" value={maxRows} min={1} max={5000} onChange={(e) => setMaxRows(Math.max(1, Math.min(5000, Number(e.target.value) || 1000)))} className="h-8 w-24" />
-                      </label>
+                      <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span>Timeout</span>
+                        <select
+                          aria-label="Query timeout"
+                          value={queryTimeoutSecs}
+                          onChange={(e) => setQueryTimeoutSecs(Number(e.target.value))}
+                          className="h-8 rounded border border-input bg-transparent px-1.5 font-mono text-[11px] text-foreground"
+                        >
+                          <option value={10}>10s</option>
+                          <option value={30}>30s</option>
+                          <option value={60}>60s</option>
+                          <option value={120}>120s</option>
+                        </select>
+                        <span>Max rows</span>
+                        {([100, 1000, 5000] as const).map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setMaxRows(preset)}
+                            className={cn(
+                              "rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors",
+                              maxRows === preset
+                                ? "border-primary bg-primary/15 text-primary"
+                                : "border-border bg-secondary/40 hover:text-foreground",
+                            )}
+                          >
+                            {preset === 1000 ? "1k" : preset === 5000 ? "5k" : "100"}
+                          </button>
+                        ))}
+                        <Input type="number" value={maxRows} min={1} max={5000} onChange={(e) => setMaxRows(Math.max(1, Math.min(5000, Number(e.target.value) || 1000)))} className="h-8 w-20" />
+                      </div>
                     </div>
 
+                    {batchResults.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-secondary/20 px-2.5 py-1.5 text-xs">
+                        <span className="font-medium text-muted-foreground">Batch ({batchResults.length} statements):</span>
+                        {batchResults.map((b, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setResult(b.result)}
+                            className={cn(
+                              "rounded border px-2 py-0.5 font-mono text-[11px]",
+                              result === b.result ? "border-primary bg-primary/15 text-primary" : "border-border bg-card hover:text-foreground",
+                            )}
+                            title={b.sql}
+                          >
+                            #{idx + 1} ({b.result.rows.length} rows)
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {result && paged && (
                       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <Button size="sm" variant="outline" className="h-7" disabled={busy !== null || page === 0} onClick={() => goPage(page - 1)}>
@@ -1882,7 +2145,14 @@ function MssqlQuickConnect({
 }
 
 function StatusBadge({ status }: { status: ConnStatus }) {
-  if (status.state === "ok") return <Badge variant="success" className="gap-1"><CheckCircle2 className="size-3" /> Connected</Badge>;
+  if (status.state === "ok") {
+    return (
+      <Badge variant="success" className="gap-1.5">
+        <span className="size-2 rounded-full bg-emerald-400 animate-live-pulse" />
+        Connected
+      </Badge>
+    );
+  }
   if (status.state === "fail") return <Badge variant="destructive" className="gap-1" title={status.error}><XCircle className="size-3" /> Failed</Badge>;
   return <Badge variant="outline" className="gap-1 text-muted-foreground"><Circle className="size-3" /> Not tested</Badge>;
 }
@@ -1911,6 +2181,10 @@ function ResultView({ result, codeGen, setCodeGen, debugEvent }: { result: Query
   const [sort, setSort] = useState<{ col: number; dir: "asc" | "desc" } | null>(null);
   const [openRow, setOpenRow] = useState<number | null>(null);
   const [gridPage, setGridPage] = useState(0);
+  const [prettyCell, setPrettyCell] = useState<{ col: string; value: string } | null>(null);
+  const [showChart, setShowChart] = useState(false);
+  const [editingRow, setEditingRow] = useState(false);
+  const [editedCells, setEditedCells] = useState<(string | null)[]>([]);
 
   const generated = useMemo(() => {
     if (!codeGen) return "";
@@ -1965,8 +2239,18 @@ function ResultView({ result, codeGen, setCodeGen, debugEvent }: { result: Query
           </span>
         )}
         <div className="ml-auto flex gap-1">
+          <Button
+            size="sm"
+            variant={showChart ? "secondary" : "ghost"}
+            onClick={() => setShowChart((v) => !v)}
+            title="Toggle numeric column chart"
+          >
+            Chart
+          </Button>
           <AddToDebug makeEvent={debugEvent} label="Debug" variant="ghost" />
           <CopyButton value={toCsv(result)} label="Copy CSV" />
+          <CopyButton value={toMarkdown(result)} label="Copy MD" />
+          <CopyButton value={toTsv(result)} label="Copy TSV" />
           <Button
             size="sm"
             variant="outline"
@@ -2023,6 +2307,37 @@ function ResultView({ result, codeGen, setCodeGen, debugEvent }: { result: Query
         </div>
       )}
 
+      {showChart && (() => {
+        const numColIdx = result.columns.findIndex((_, ci) =>
+          result.rows.some((r) => r[ci] !== null && r[ci] !== "" && !Number.isNaN(Number(r[ci]))),
+        );
+        if (numColIdx === -1) {
+          return <div className="rounded border border-border p-3 text-xs text-muted-foreground">No numeric column found to chart.</div>;
+        }
+        const labelColIdx = numColIdx === 0 ? (result.columns.length > 1 ? 1 : 0) : 0;
+        const pts = view.slice(0, 20).map(({ row }) => ({
+          label: row[labelColIdx] ?? "—",
+          val: Number(row[numColIdx]) || 0,
+        }));
+        const maxVal = Math.max(1, ...pts.map((p) => Math.abs(p.val)));
+        return (
+          <div className="rounded-md border border-border bg-secondary/20 p-3 space-y-1.5">
+            <div className="text-xs font-medium text-muted-foreground">
+              Chart: <span className="font-mono text-foreground">{result.columns[numColIdx]}</span> (top {pts.length} rows)
+            </div>
+            {pts.map((p, i) => (
+              <div key={i} className="grid grid-cols-[120px_1fr_70px] items-center gap-2 text-xs">
+                <span className="truncate font-mono text-muted-foreground">{p.label}</span>
+                <div className="h-2.5 overflow-hidden rounded bg-secondary">
+                  <div className="h-full rounded bg-primary" style={{ width: `${Math.max(2, Math.round((Math.abs(p.val) / maxVal) * 100))}%` }} />
+                </div>
+                <span className="text-right font-mono">{p.val}</span>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
+
       {result.columns.length > 0 ? (
         <div className="max-h-[420px] overflow-auto rounded-md border border-border">
           <table className="w-full text-sm">
@@ -2068,19 +2383,89 @@ function ResultView({ result, codeGen, setCodeGen, debugEvent }: { result: Query
           <div className="mb-2 flex items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">Row {openRow + 1}</span>
             <div className="ml-auto flex gap-1">
-              <CopyButton value={toInsert(result.columns, result.rows[openRow])} label="INSERT" />
+              <Button
+                size="sm"
+                variant={editingRow ? "secondary" : "outline"}
+                onClick={() => {
+                  if (!editingRow) setEditedCells([...result.rows[openRow]]);
+                  setEditingRow((v) => !v);
+                }}
+              >
+                {editingRow ? "Done Editing" : "Edit Cells"}
+              </Button>
+              {editingRow ? (
+                <CopyButton value={toUpdateSql(result.columns, editedCells)} label="Copy Edited UPDATE" />
+              ) : (
+                <>
+                  <CopyButton value={toInsert(result.columns, result.rows[openRow])} label="INSERT" />
+                  <CopyButton value={toUpdateSql(result.columns, result.rows[openRow])} label="UPDATE" />
+                </>
+              )}
               <CopyButton value={JSON.stringify(rowObject(result, openRow), null, 2)} label="JSON" />
-              <Button size="sm" variant="ghost" onClick={() => setOpenRow(null)}>Close</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setOpenRow(null); setEditingRow(false); }}>Close</Button>
             </div>
           </div>
           <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
-            {result.columns.map((col, ci) => (
-              <div key={col} className="flex gap-2 text-xs">
-                <span className="min-w-32 shrink-0 text-muted-foreground">{col}</span>
-                <span className={cn("mono break-all", result.rows[openRow][ci] === null && "italic text-muted-foreground")}>{result.rows[openRow][ci] ?? "NULL"}</span>
-              </div>
-            ))}
+            {result.columns.map((col, ci) => {
+              const rawCell = result.rows[openRow][ci];
+              const isJsonLike = !!rawCell && (/^\s*\{[\s\S]*\}\s*$/.test(rawCell) || /^\s*\[[\s\S]*\]\s*$/.test(rawCell));
+              const isXmlLike = !!rawCell && /^\s*<[^>]+>[\s\S]*<\/[^>]+>\s*$/.test(rawCell);
+              return (
+                <div key={col} className="flex items-start gap-2 text-xs">
+                  <span className="min-w-32 shrink-0 text-muted-foreground">{col}</span>
+                  {editingRow ? (
+                    <Input
+                      value={editedCells[ci] ?? ""}
+                      onChange={(e) => setEditedCells((prev) => prev.map((v, idx) => (idx === ci ? e.target.value : v)))}
+                      className="h-7 flex-1 font-mono text-xs"
+                    />
+                  ) : (
+                    <span className={cn("mono break-all flex-1", rawCell === null && "italic text-muted-foreground")}>
+                      {rawCell ?? "NULL"}
+                    </span>
+                  )}
+                  {(isJsonLike || isXmlLike) && rawCell && (
+                    <button
+                      type="button"
+                      className="shrink-0 rounded border border-border px-1 py-0.5 text-[10px] text-primary hover:bg-secondary"
+                      onClick={() => {
+                        if (isJsonLike) {
+                          try {
+                            setPrettyCell({ col, value: JSON.stringify(JSON.parse(rawCell), null, 2) });
+                          } catch {
+                            setPrettyCell({ col, value: rawCell });
+                          }
+                        } else {
+                          setPrettyCell({ col, value: formatXmlSimple(rawCell) });
+                        }
+                      }}
+                    >
+                      Pretty
+                    </button>
+                  )}
+                  {rawCell !== null && rawCell.length > 0 && (
+                    <button
+                      type="button"
+                      className="shrink-0 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+                      title="Download cell content (BLOB / text)"
+                      onClick={() => downloadText(`${col}.txt`, rawCell, "application/octet-stream")}
+                    >
+                      Save
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
+          {prettyCell && (
+            <div className="mt-3 rounded border border-border bg-zinc-950 p-2.5">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-400">
+                <span className="font-mono">{prettyCell.col} (formatted)</span>
+                <button type="button" className="hover:text-zinc-100" onClick={() => setPrettyCell(null)}>Close</button>
+              </div>
+              <pre className="max-h-48 overflow-auto font-mono text-[11px] text-emerald-300">{prettyCell.value}</pre>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -2101,6 +2486,260 @@ function toObjects(r: QueryResult): Record<string, string | null>[] {
   });
 }
 
+function formatConnStringAs(conn: DbConnection, kind: "ado" | "jdbc" | "ef" | "cli"): string {
+  const host = conn.host || "localhost";
+  const db = conn.database || "db";
+  const user = conn.user || "user";
+  const port = conn.port || (conn.engine === "postgres" ? 5432 : conn.engine === "mysql" ? 3306 : conn.engine === "mssql" ? 1433 : 1521);
+  if (kind === "cli") {
+    if (conn.engine === "postgres") return `psql -h ${host} -p ${port} -U ${user} -d ${db}`;
+    if (conn.engine === "mysql") return `mysql -h ${host} -P ${port} -u ${user} -p ${db}`;
+    if (conn.engine === "mssql") return `sqlcmd -S ${host},${port} -U ${user} -d ${db}`;
+    if (conn.engine === "sqlite") return `sqlite3 "${conn.filePath || db}"`;
+    return `sqlplus ${user}@//${host}:${port}/${db}`;
+  }
+  if (kind === "jdbc") {
+    if (conn.engine === "postgres") return `jdbc:postgresql://${host}:${port}/${db}?user=${user}`;
+    if (conn.engine === "mysql") return `jdbc:mysql://${host}:${port}/${db}?user=${user}`;
+    if (conn.engine === "mssql") return `jdbc:sqlserver://${host}:${port};databaseName=${db};user=${user};`;
+    if (conn.engine === "sqlite") return `jdbc:sqlite:${conn.filePath || db}`;
+    return `jdbc:oracle:thin:@//${host}:${port}/${db}`;
+  }
+  if (kind === "ef") {
+    return `builder.Services.AddDbContext<AppDbContext>(o => o.Use${conn.engine === "postgres" ? "Npgsql" : conn.engine === "mysql" ? "MySql" : conn.engine === "sqlite" ? "Sqlite" : "SqlServer"}("${formatConnStringAs(conn, "ado")}"));`;
+  }
+  if (conn.engine === "postgres") return `Host=${host};Port=${port};Database=${db};Username=${user};Password=***`;
+  if (conn.engine === "mysql") return `Server=${host};Port=${port};Database=${db};Uid=${user};Pwd=***;`;
+  if (conn.engine === "sqlite") return `Data Source=${conn.filePath || db}`;
+  return `Server=${host},${port};Database=${db};User Id=${user};Password=***;TrustServerCertificate=True;`;
+}
+
+function formatXmlSimple(xml: string): string {
+  let indent = 0;
+  return xml
+    .replace(/>\s*</g, ">\n<")
+    .split("\n")
+    .map((node) => {
+      if (node.match(/^<\/\w/)) indent = Math.max(0, indent - 1);
+      const pad = "  ".repeat(indent);
+      if (node.match(/^<\w[^>]*[^/]>.*$/) && !node.includes("</")) indent++;
+      return `${pad}${node}`;
+    })
+    .join("\n");
+}
+
+function bindSqlParams(sqlText: string, paramsRaw: string): string {
+  const trimmed = paramsRaw.trim();
+  if (!trimmed) return sqlText;
+  let out = sqlText;
+  for (const pair of trimmed.split(",")) {
+    const eq = pair.indexOf("=");
+    if (eq === -1) continue;
+    const key = pair.slice(0, eq).trim();
+    const val = pair.slice(eq + 1).trim();
+    if (!key) continue;
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`${escapedKey}\\b`, "g"), val);
+  }
+  return out;
+}
+
+function toUpdateSql(columns: string[], row: (string | null)[]): string {
+  const lit = (v: string | null) => (v === null ? "NULL" : `'${v.replace(/'/g, "''")}'`);
+  const setClause = columns.slice(1).map((c, i) => `${c} = ${lit(row[i + 1] ?? null)}`).join(", ");
+  const whereCol = columns[0] ?? "id";
+  return `UPDATE table_name SET ${setClause || `${whereCol} = ${lit(row[0] ?? null)}`} WHERE ${whereCol} = ${lit(row[0] ?? null)};`;
+}
+
+function DbBackupAndImport({
+  engine,
+  database,
+  onLoadSql,
+}: {
+  engine: DbEngine;
+  database: string;
+  onLoadSql: (sql: string) => void;
+}) {
+  const [backupPath, setBackupPath] = useState(`C:\\backups\\${database}.bak`);
+  const [csvTable, setCsvTable] = useState("imported_rows");
+  const [csvInput, setCsvInput] = useState("id,name,role\n1,Alice,admin\n2,Bob,user");
+  const [procName, setProcName] = useState("dbo.sp_GetUsers");
+  const [procParams, setProcParams] = useState("@Active=1, @Limit=50");
+  const [migrations, setMigrations] = useState<{ id: string; name: string; sql: string; applied: boolean }[]>([
+    { id: "m1", name: "V001__init.sql", sql: "CREATE TABLE migrations_log (id INT PRIMARY KEY, applied_at TIMESTAMP);", applied: false },
+  ]);
+
+  const backupScript =
+    engine === "mssql"
+      ? `BACKUP DATABASE [${database}] TO DISK = N'${backupPath}' WITH FORMAT, MEDIANAME = 'DevHelperBackup', NAME = 'Full Backup of ${database}';`
+      : engine === "postgres"
+        ? `-- Run in terminal:\npg_dump -Fc -f "${backupPath}" "${database}"`
+        : engine === "mysql"
+          ? `-- Run in terminal:\nmysqldump -u root -p "${database}" > "${backupPath}.sql"`
+          : `-- Run in sqlite3 CLI:\n.backup '${backupPath}'`;
+
+  const restoreScript =
+    engine === "mssql"
+      ? `-- REVIEW CAREFULLY BEFORE RUNNING (DESTRUCTIVE)\nRESTORE DATABASE [${database}] FROM DISK = N'${backupPath}' WITH REPLACE, RECOVERY;\n\n-- Temporal table deleted-row recovery (if system-versioned):\nSELECT * FROM dbo.YourTable FOR SYSTEM_TIME AS OF '2026-01-01T00:00:00';`
+      : engine === "postgres"
+        ? `-- REVIEW CAREFULLY BEFORE RUNNING (DESTRUCTIVE)\npg_restore -d "${database}" --clean --if-exists "${backupPath}"`
+        : engine === "mysql"
+          ? `-- REVIEW CAREFULLY BEFORE RUNNING (DESTRUCTIVE)\nmysql -u root -p "${database}" < "${backupPath}.sql"`
+          : `-- REVIEW CAREFULLY BEFORE RUNNING\n.restore '${backupPath}'`;
+
+  const generatedImportSql = useMemo(() => {
+    const lines = csvInput.trim().split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) return "-- Paste CSV with header + at least 1 row";
+    const cols = lines[0].split(",").map((c) => c.trim().replace(/[^a-zA-Z0-9_]/g, "_") || "col");
+    const ddl = `CREATE TABLE ${csvTable} (\n  ${cols.map((c) => `${c} VARCHAR(255)`).join(",\n  ")}\n);`;
+    const inserts = lines.slice(1).map((line) => {
+      const vals = line.split(",").map((v) => `'${v.trim().replace(/'/g, "''")}'`);
+      return `INSERT INTO ${csvTable} (${cols.join(", ")}) VALUES (${vals.join(", ")});`;
+    });
+    return `${ddl}\n\n${inserts.join("\n")}`;
+  }, [csvInput, csvTable]);
+
+  return (
+    <div className="space-y-4 overflow-y-auto pr-1 text-xs">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Backup Script ({engine})</span>
+            <div className="flex gap-1">
+              <CopyButton value={backupScript} label="Copy" />
+              {engine === "mssql" && (
+                <Button size="sm" variant="secondary" className="h-7 text-xs" onClick={() => onLoadSql(backupScript)}>
+                  Open in Editor
+                </Button>
+              )}
+            </div>
+          </div>
+          <Input value={backupPath} onChange={(e) => setBackupPath(e.target.value)} className="h-8 font-mono text-xs" />
+          <pre className="overflow-auto rounded bg-zinc-950 p-2.5 font-mono text-[11px] text-emerald-300">{backupScript}</pre>
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-amber-500/40 bg-card p-3">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-amber-400">Restore &amp; Recovery Guidance (Review Only)</span>
+            <CopyButton value={restoreScript} label="Copy" />
+          </div>
+          <pre className="overflow-auto rounded bg-zinc-950 p-2.5 font-mono text-[11px] text-amber-200">{restoreScript}</pre>
+        </div>
+      </div>
+
+      <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold">CSV → CREATE TABLE + INSERT Generator</span>
+          <div className="flex items-center gap-2">
+            <Input value={csvTable} onChange={(e) => setCsvTable(e.target.value)} className="h-7 w-40 font-mono text-xs" placeholder="Table name" />
+            <CopyButton value={generatedImportSql} label="Copy SQL" />
+            <Button size="sm" variant="secondary" className="h-7 text-xs" onClick={() => onLoadSql(generatedImportSql)}>
+              Load in Editor
+            </Button>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <Textarea value={csvInput} onChange={(e) => setCsvInput(e.target.value)} rows={6} className="font-mono text-xs" />
+          <Textarea value={generatedImportSql} readOnly rows={6} className="font-mono text-xs bg-secondary/20" />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Stored Procedure Runner</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 text-xs"
+              onClick={() => {
+                const callSql = engine === "mssql" ? `EXEC ${procName} ${procParams};` : `CALL ${procName}(${procParams});`;
+                onLoadSql(callSql);
+              }}
+            >
+              Load in Editor
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Input value={procName} onChange={(e) => setProcName(e.target.value)} placeholder="Procedure name" className="h-8 font-mono text-xs" />
+            <Input value={procParams} onChange={(e) => setProcParams(e.target.value)} placeholder="Parameters" className="h-8 font-mono text-xs" />
+          </div>
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Migration Helper ({migrations.filter((m) => m.applied).length}/{migrations.length} applied)</span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={() =>
+                setMigrations((prev) => [
+                  ...prev,
+                  { id: String(Date.now()), name: `V00${prev.length + 1}__migration.sql`, sql: "-- SQL migration", applied: false },
+                ])
+              }
+            >
+              + Add Migration
+            </Button>
+          </div>
+          <div className="space-y-1.5">
+            {migrations.map((m) => (
+              <div key={m.id} className="flex items-center justify-between gap-2 rounded border border-border/60 px-2 py-1">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={m.applied}
+                    onChange={(e) => setMigrations((prev) => prev.map((x) => (x.id === m.id ? { ...x, applied: e.target.checked } : x)))}
+                  />
+                  <span className={cn("font-mono", m.applied && "line-through text-muted-foreground")}>{m.name}</span>
+                </label>
+                <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => onLoadSql(m.sql)}>
+                  Open
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Index Insights ({engine})</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 text-xs"
+              onClick={() => {
+                const idxSql =
+                  engine === "mssql"
+                    ? `SELECT TOP 20 OBJECT_NAME(d.object_id) AS table_name, d.equality_columns, d.included_columns, s.user_seeks\nFROM sys.dm_db_missing_index_details d\nJOIN sys.dm_db_missing_index_groups g ON d.index_handle = g.index_handle\nJOIN sys.dm_db_missing_index_group_stats s ON g.index_group_handle = s.group_handle\nORDER BY s.user_seeks DESC;`
+                    : engine === "postgres"
+                      ? `SELECT relname AS table_name, indexrelname AS index_name, idx_scan, pg_size_pretty(pg_relation_size(indexrelid)) AS index_size\nFROM pg_stat_user_indexes\nORDER BY idx_scan ASC LIMIT 20;`
+                      : `SELECT object_schema, object_name, index_name FROM performance_schema.table_io_waits_summary_by_index_usage WHERE index_name IS NOT NULL AND count_star = 0 LIMIT 20;`;
+                onLoadSql(idxSql);
+              }}
+            >
+              Load Index DMV Query
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Inspect missing or unused indexes using engine DMVs / catalog stats.
+          </p>
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="font-semibold">Oracle Instant Client Setup</div>
+          <p className="text-[11px] text-muted-foreground">
+            Oracle support is feature-gated in Rust (`cargo build --features oracle`). Install Oracle Instant Client (ODPI-C) on PATH, then use Service Name or SID mode.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function toCsv(r: QueryResult): string {
   const esc = (v: string | null) => {
     const s = v ?? "";
@@ -2109,6 +2748,19 @@ function toCsv(r: QueryResult): string {
   const head = r.columns.map(esc).join(",");
   const body = r.rows.map((row) => row.map(esc).join(",")).join("\n");
   return `${head}\n${body}`;
+}
+
+function toTsv(r: QueryResult): string {
+  const esc = (v: string | null) => (v ?? "").replace(/[\t\r\n]/g, " ");
+  return [r.columns.map(esc).join("\t"), ...r.rows.map((row) => row.map(esc).join("\t"))].join("\n");
+}
+
+function toMarkdown(r: QueryResult): string {
+  const esc = (v: string | null) => (v === null ? "*NULL*" : v.replace(/\|/g, "\\|").replace(/\r?\n/g, " "));
+  const head = `| ${r.columns.map(esc).join(" | ")} |`;
+  const sep = `| ${r.columns.map(() => "---").join(" | ")} |`;
+  const body = r.rows.map((row) => `| ${row.map(esc).join(" | ")} |`).join("\n");
+  return `${head}\n${sep}\n${body}`;
 }
 
 function downloadText(filename: string, content: string, mime: string) {

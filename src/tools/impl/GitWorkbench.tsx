@@ -48,16 +48,26 @@ import {
   parseGitRemotes,
   parseGitStashes,
   parseGitStatus,
+  parseGitReflog,
+  parseGitWorktrees,
+  parseGitBlame,
+  parseConflictBlocks,
+  resolveConflictBlock,
+  scanDiffForSecrets,
+  splitDiffHunks,
   type CommitGraphRow,
   type GitCommit as GitCommitRow,
   type GitFileChange,
   type GitRemote,
   type GitStash,
+  type GitReflogEntry,
+  type GitWorktree,
+  type GitBlameLine,
   type ParsedGitStatus,
 } from "@/tools/lib/gitWorkbench";
 
 type LeftTab = "changes" | "branches" | "stashes" | "tags";
-type RightTab = "diff" | "history" | "console" | "ci";
+type RightTab = "diff" | "history" | "blame" | "reflog" | "conflicts" | "console" | "ci";
 
 interface CiRun {
   id: number;
@@ -124,6 +134,13 @@ export function GitWorkbench() {
   const [stashes, setStashes] = useState<GitStash[]>([]);
   const [remotes, setRemotes] = useState<GitRemote[]>([]);
   const [tags, setTags] = useState<string[]>([]);
+  const [reflog, setReflog] = useState<GitReflogEntry[]>([]);
+  const [worktrees, setWorktrees] = useState<GitWorktree[]>([]);
+  const [blameLines, setBlameLines] = useState<GitBlameLine[]>([]);
+  const [blameFile, setBlameFile] = useState<string | null>(null);
+  const [conflictFile, setConflictFile] = useState<string | null>(null);
+  const [conflictContent, setConflictContent] = useState("");
+  const [hunkView, setHunkView] = useState(false);
 
   const [diffTitle, setDiffTitle] = useState("Working Tree Diff");
   const [diffText, setDiffText] = useState("");
@@ -215,7 +232,7 @@ export function GitWorkbench() {
         "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ar%x1f%D%x1f%s",
         ...(commitFilter.trim() ? [`--grep=${commitFilter.trim()}`] : []),
       ];
-      const [stRaw, brRaw, lgRaw, stashRaw, remRaw, tagRaw, dfRaw] = await Promise.all([
+      const [stRaw, brRaw, lgRaw, stashRaw, remRaw, tagRaw, dfRaw, reflogRaw, wtRaw] = await Promise.all([
         runGit(["status", "--porcelain=v1", "-b", "-uall"]),
         runGit(["branch", "-a"]),
         runGit(logArgs).catch(() => ""),
@@ -223,6 +240,8 @@ export function GitWorkbench() {
         runGit(["remote", "-v"]).catch(() => ""),
         runGit(["tag", "-l", "--sort=-creatordate"]).catch(() => ""),
         runGit(["diff"]).catch(() => ""),
+        runGit(["reflog", "-n", "40", "--format=%h%x1f%gd%x1f%gs%x1f%cr"]).catch(() => ""),
+        runGit(["worktree", "list", "--porcelain"]).catch(() => ""),
       ]);
 
       const parsedStatus = parseGitStatus(stRaw);
@@ -233,6 +252,8 @@ export function GitWorkbench() {
       setStashes(parseGitStashes(stashRaw));
       setRemotes(parseGitRemotes(remRaw));
       setTags(tagRaw.split(/\r?\n/).map((t) => t.trim()).filter(Boolean).slice(0, 60));
+      setReflog(parseGitReflog(reflogRaw));
+      setWorktrees(parseGitWorktrees(wtRaw));
       const parsedRemotes = parseGitRemotes(remRaw);
       const ghMatch = (parsedRemotes[0]?.url ?? "").match(/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/i);
       if (ghMatch && !ghSlug) setGhSlug(ghMatch[1]);
@@ -288,10 +309,32 @@ export function GitWorkbench() {
     } else {
       args.push("--no-edit");
     }
-    await execAndRefresh(args, amend ? "Amended commit" : "Committed staged changes");
-    setCommitSummary("");
-    setCommitBody("");
-    setAmend(false);
+
+    const executeCommit = async () => {
+      await execAndRefresh(args, amend ? "Amended commit" : "Committed staged changes");
+      setCommitSummary("");
+      setCommitBody("");
+      setAmend(false);
+    };
+
+    try {
+      const stagedDiff = await runGit(["diff", "--cached"]);
+      const findings = scanDiffForSecrets(stagedDiff);
+      if (findings.length > 0) {
+        setConfirmAction({
+          title: `Potential Secret Detected (${findings.length})`,
+          desc: `Found ${findings.map((f) => f.rule).join(", ")} in staged changes. Are you sure you want to commit?`,
+          confirmLabel: "Commit Anyway",
+          destructive: true,
+          run: executeCommit,
+        });
+        return;
+      }
+    } catch {
+      // proceed if diff check fails
+    }
+
+    await executeCommit();
   };
 
   const aiDraftCommitMessage = async () => {
@@ -388,6 +431,42 @@ export function GitWorkbench() {
     return Array.from(paths);
   }, [status.staged, status.unstaged]);
   const hasConflicts = conflictedFiles.length > 0;
+
+  const inspectBlame = async (filePath: string) => {
+    try {
+      const raw = await runGit(["blame", "--porcelain", "-L", "1,300", "--", filePath]);
+      setBlameFile(filePath);
+      setBlameLines(parseGitBlame(raw));
+      setRightTab("blame");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const openConflictResolver = async (filePath: string) => {
+    try {
+      const fullPath = `${repoPath.replace(/[\\/]+$/, "")}/${filePath}`;
+      const raw = await invokeNative<string>("read_file", { path: fullPath });
+      setConflictFile(filePath);
+      setConflictContent(raw);
+      setRightTab("conflicts");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const saveResolvedConflict = async () => {
+    if (!conflictFile) return;
+    try {
+      const fullPath = `${repoPath.replace(/[\\/]+$/, "")}/${conflictFile}`;
+      await invokeNative("write_file", { path: fullPath, content: conflictContent });
+      await execAndRefresh(["add", "--", conflictFile], `Resolved & staged ${conflictFile}`);
+      setConflictFile(null);
+      setConflictContent("");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   return (
     <ToolShell
@@ -838,6 +917,32 @@ export function GitWorkbench() {
                       ))}
                     </div>
                   )}
+
+                  {worktrees.length > 0 && (
+                    <div className="space-y-1 pt-2 border-t border-border/60">
+                      <div className="font-semibold text-muted-foreground">Worktrees ({worktrees.length})</div>
+                      {worktrees.map((wt) => (
+                        <div key={wt.path} className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-secondary/60">
+                          <div className="min-w-0">
+                            <div className="truncate font-mono text-[11px]">{wt.path}</div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {wt.branch ? `branch: ${wt.branch}` : wt.detached ? "detached HEAD" : "worktree"} · {wt.head.slice(0, 7)}
+                            </div>
+                          </div>
+                          {wt.path !== repoPath && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-2 text-[11px]"
+                              onClick={() => setRepoPath(wt.path)}
+                            >
+                              Open
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -983,6 +1088,41 @@ export function GitWorkbench() {
               </button>
               <button
                 type="button"
+                onClick={() => setRightTab("blame")}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-2 text-xs font-medium",
+                  rightTab === "blame" ? "border-b-2 border-primary text-primary" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Blame {blameFile ? `(${blameFile.split("/").pop()})` : ""}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab("reflog")}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-2 text-xs font-medium",
+                  rightTab === "reflog" ? "border-b-2 border-primary text-primary" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Reflog ({reflog.length})
+              </button>
+              {hasConflicts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!conflictFile && conflictedFiles[0]) void openConflictResolver(conflictedFiles[0]);
+                    else setRightTab("conflicts");
+                  }}
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-400",
+                    rightTab === "conflicts" ? "border-b-2 border-amber-400" : "hover:text-amber-300",
+                  )}
+                >
+                  Conflicts ({conflictedFiles.length})
+                </button>
+              )}
+              <button
+                type="button"
                 onClick={() => setRightTab("console")}
                 className={cn(
                   "flex items-center gap-1.5 px-3 py-2 text-xs font-medium",
@@ -1008,28 +1148,23 @@ export function GitWorkbench() {
                 <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border/60 bg-muted/25 px-3 py-1.5 text-xs">
                   <span className="font-mono font-medium truncate">{diffTitle}</span>
                   <div className="flex items-center gap-1">
+                    {diffText.includes("@@") && (
+                      <Button
+                        size="sm"
+                        variant={hunkView ? "secondary" : "ghost"}
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => setHunkView((v) => !v)}
+                      >
+                        Hunks ({splitDiffHunks(diffText).length})
+                      </Button>
+                    )}
                     {inspectedFilePath && isTauri() && (
                       <>
                         <Button
                           size="sm"
                           variant="ghost"
                           className="h-6 px-2 text-[11px]"
-                          onClick={async () => {
-                            try {
-                              const out = await runGit(["blame", "--line-porcelain", inspectedFilePath]).catch(() =>
-                                runGit(["blame", inspectedFilePath]),
-                              );
-                              const compact = out
-                                .split(/\r?\n/)
-                                .filter((l) => !l.startsWith("author-mail") && !l.startsWith("committer"))
-                                .slice(0, 400)
-                                .join("\n");
-                              setDiffTitle(`[Blame] ${inspectedFilePath}`);
-                              setDiffText(compact || "(No blame output)");
-                            } catch (e) {
-                              toast.error(e instanceof Error ? e.message : String(e));
-                            }
-                          }}
+                          onClick={() => void inspectBlame(inspectedFilePath)}
                         >
                           Blame
                         </Button>
@@ -1058,6 +1193,46 @@ export function GitWorkbench() {
                   {diffLines.length === 0 ? (
                     <div className="py-12 text-center text-muted-foreground">
                       Working tree is clean or select a modified file on the left to inspect its diff.
+                    </div>
+                  ) : hunkView ? (
+                    <div className="space-y-3 p-2">
+                      {splitDiffHunks(diffText).map((h) => (
+                        <div key={h.index} className="rounded border border-border bg-zinc-950/60 overflow-hidden">
+                          <div className="flex items-center justify-between border-b border-border/60 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300">
+                            <span className="truncate">{h.header}</span>
+                            <div className="flex items-center gap-1">
+                              {isTauri() && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-6 px-2 text-[11px]"
+                                  onClick={async () => {
+                                    try {
+                                      await invokeNative("git_apply_patch", {
+                                        repoPath,
+                                        patch: h.patchText,
+                                        cached: true,
+                                      });
+                                      toast.success(`Staged hunk #${h.index + 1}`);
+                                      await refreshRepo();
+                                    } catch (e) {
+                                      toast.error(e instanceof Error ? e.message : String(e));
+                                    }
+                                  }}
+                                >
+                                  Stage Hunk
+                                </Button>
+                              )}
+                              <CopyButton value={h.patchText} label="Copy Patch" />
+                            </div>
+                          </div>
+                          {h.lines.slice(1).map((line, li) => (
+                            <div key={li} className={cn("whitespace-pre-wrap break-all px-2 leading-5", DIFF_LINE_STYLE[classifyDiffLine(line)])}>
+                              {line || " "}
+                            </div>
+                          ))}
+                        </div>
+                      ))}
                     </div>
                   ) : (
                     diffLines.map((line, i) => (
@@ -1163,6 +1338,15 @@ export function GitWorkbench() {
                           <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => void execAndRefresh(["revert", "--no-edit", selectedCommit.hash], `Reverted ${selectedCommit.shortHash}`)}>
                             Revert
                           </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px]"
+                            title="Soft-reset to parent so you can squash/reword in Changes"
+                            onClick={() => void execAndRefresh(["reset", "--soft", `${selectedCommit.hash}~1`], `Soft-reset ${selectedCommit.shortHash} for squash/reword`)}
+                          >
+                            Squash/Reset
+                          </Button>
                         </div>
                         <div className="min-h-0 flex-1 overflow-auto p-2 font-mono text-[11px]">
                           {commitLines.map((line, i) => (
@@ -1179,6 +1363,150 @@ export function GitWorkbench() {
                     )}
                   </div>
                 </div>
+              </div>
+            )}
+
+            {rightTab === "blame" && (
+              <div className="flex min-h-0 flex-1 flex-col overflow-auto p-3">
+                {blameLines.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    Select any file and click <strong>Blame</strong> in the Diff Viewer to inspect line-by-line authorship.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="font-mono font-semibold">{blameFile}</span>
+                      <Badge variant="outline">{blameLines.length} lines</Badge>
+                    </div>
+                    <div className="rounded border border-border bg-zinc-950 font-mono text-[11px]">
+                      {blameLines.map((b) => (
+                        <div key={b.lineNumber} className="grid grid-cols-[44px_76px_120px_1fr] gap-2 border-b border-border/30 px-2 py-0.5 hover:bg-zinc-900">
+                          <span className="text-right text-zinc-500">{b.lineNumber}</span>
+                          <span className="text-sky-400">{b.commit}</span>
+                          <span className="truncate text-emerald-400" title={b.summary}>{b.author}</span>
+                          <span className="whitespace-pre-wrap break-all text-zinc-200">{b.code}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {rightTab === "reflog" && (
+              <div className="flex min-h-0 flex-1 flex-col overflow-auto p-3 space-y-2">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>Recent HEAD movements (recover dropped commits or undone rebases)</span>
+                  <Badge variant="outline">{reflog.length} entries</Badge>
+                </div>
+                {reflog.map((r) => (
+                  <div key={`${r.hash}-${r.selector}`} className="flex items-center justify-between gap-2 rounded border border-border/60 bg-card/50 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-primary">{r.hash}</span>
+                        <Badge variant="secondary" className="font-mono text-[10px]">{r.selector}</Badge>
+                        <span className="text-[11px] text-muted-foreground">{r.relDate}</span>
+                      </div>
+                      <div className="mt-0.5 truncate text-foreground/90">{r.subject}</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-[11px]"
+                        onClick={() => void execAndRefresh(["checkout", r.hash], `Checked out ${r.hash}`)}
+                      >
+                        Checkout
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-7 px-2 text-[11px]"
+                        onClick={() => void execAndRefresh(["checkout", "-b", `recover-${r.hash}`, r.hash], `Created branch recover-${r.hash}`)}
+                      >
+                        Branch Here
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                {reflog.length === 0 && <p className="text-xs text-muted-foreground">No reflog entries available.</p>}
+              </div>
+            )}
+
+            {rightTab === "conflicts" && (
+              <div className="flex min-h-0 flex-1 flex-col overflow-auto p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {conflictedFiles.map((f) => (
+                      <Button
+                        key={f}
+                        size="sm"
+                        variant={conflictFile === f ? "secondary" : "outline"}
+                        className="h-7 text-xs font-mono"
+                        onClick={() => void openConflictResolver(f)}
+                      >
+                        {f}
+                      </Button>
+                    ))}
+                  </div>
+                  {conflictFile && (
+                    <Button size="sm" onClick={() => void saveResolvedConflict()}>
+                      Save &amp; Stage {conflictFile.split("/").pop()}
+                    </Button>
+                  )}
+                </div>
+
+                {conflictFile ? (
+                  (() => {
+                    const blocks = parseConflictBlocks(conflictContent);
+                    if (blocks.length === 0) {
+                      return (
+                        <div className="rounded border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+                          All conflict markers resolved in <strong>{conflictFile}</strong>. Click <strong>Save &amp; Stage</strong> above.
+                        </div>
+                      );
+                    }
+                    return blocks.map((blk) => (
+                      <div key={blk.index} className="rounded-lg border border-amber-500/40 bg-card p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-amber-400">Conflict #{blk.index + 1}</span>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-6 px-2 text-[11px]"
+                              onClick={() => setConflictContent((c) => resolveConflictBlock(c, blk.index, "ours"))}
+                            >
+                              Accept Current ({blk.oursLabel})
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-6 px-2 text-[11px]"
+                              onClick={() => setConflictContent((c) => resolveConflictBlock(c, blk.index, "theirs"))}
+                            >
+                              Accept Incoming ({blk.theirsLabel})
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-6 px-2 text-[11px]"
+                              onClick={() => setConflictContent((c) => resolveConflictBlock(c, blk.index, "both"))}
+                            >
+                              Accept Both
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 lg:grid-cols-2 font-mono text-[11px]">
+                          <pre className="overflow-auto rounded border border-emerald-500/30 bg-emerald-500/5 p-2 text-emerald-200">{blk.ours || "(empty)"}</pre>
+                          <pre className="overflow-auto rounded border border-sky-500/30 bg-sky-500/5 p-2 text-sky-200">{blk.theirs || "(empty)"}</pre>
+                        </div>
+                      </div>
+                    ));
+                  })()
+                ) : (
+                  <p className="text-xs text-muted-foreground">Select a conflicted file above to resolve conflicts.</p>
+                )}
               </div>
             )}
 

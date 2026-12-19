@@ -138,7 +138,9 @@ export function AiAssistant() {
   }, [ai.conversations, searchChats]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+    if (typeof scrollRef.current?.scrollTo === "function") {
+      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+    }
   }, [activeChat?.messages.length, streaming]);
 
   const activePreset = PRESETS.find((p) => p.id === (activeChat?.presetId ?? "general")) ?? PRESETS[0];

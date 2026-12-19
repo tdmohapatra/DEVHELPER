@@ -1,4 +1,4 @@
-import { Building2, Compass, Layers, Scale, Server, ShieldCheck } from "lucide-react";
+import { Building2, Compass, Layers, Newspaper, Scale, Server, ShieldCheck } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { cn } from "@/lib/utils";
 
@@ -8,6 +8,7 @@ const ITEMS = [
   { id: "devchoice-patterns", label: "Reliability Patterns", icon: ShieldCheck },
   { id: "devchoice-product", label: "Product Architecture", icon: Building2 },
   { id: "devchoice-production", label: "Production & SRE", icon: Server },
+  { id: "devchoice-news", label: "Tech News", icon: Newspaper },
 ] as const;
 
 export function DevChoiceNav({ activeId }: { activeId: string }) {

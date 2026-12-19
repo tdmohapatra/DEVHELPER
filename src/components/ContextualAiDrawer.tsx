@@ -155,7 +155,7 @@ export function ContextualAiDrawer({ toolId, toolTitle, toolDescription }: Props
   };
 
   return (
-    <aside className="flex h-full w-80 xl:w-96 shrink-0 flex-col border-l border-border bg-card/85 backdrop-blur">
+    <aside className="flex h-full w-80 xl:w-96 shrink-0 flex-col border-l border-border bg-card/85 backdrop-blur animate-tool-enter">
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
           <Bot className="size-4 shrink-0 text-fuchsia-400" />

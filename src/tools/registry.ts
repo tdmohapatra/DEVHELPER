@@ -1,6 +1,7 @@
 import { lazy, type ComponentType } from "react";
 import {
   Braces,
+  BarChart3,
   GitCompareArrows,
   FileCode2,
   KeyRound,
@@ -172,6 +173,26 @@ export const TOOLS: Tool[] = [
     keywords: ["sql", "format", "beautify", "query", "tsql", "postgres", "mysql"],
     route: "/tools/sql-formatter",
     component: L(() => import("./impl/SqlFormatter"), "SqlFormatter"),
+  },
+  {
+    id: "data-science-studio",
+    name: "Data Science & ML Studio",
+    description: "Profile CSV/JSONL datasets, view .ipynb notebooks, and prep DS/ML interviews",
+    category: "data",
+    icon: BarChart3,
+    keywords: ["data science", "ml", "csv", "profiler", "ipynb", "jupyter", "interview", "statistics"],
+    route: "/tools/data-science-studio",
+    component: L(() => import("./impl/DataScienceStudio"), "DataScienceStudio"),
+  },
+  {
+    id: "clipboard-history",
+    name: "Smart Clipboard History",
+    description: "Searchable clipboard history with auto-detection for JSON, JWT, SQL, and cURL",
+    category: "data",
+    icon: Bookmark,
+    keywords: ["clipboard", "history", "snippets", "json", "jwt", "sql", "curl"],
+    route: "/tools/clipboard-history",
+    component: L(() => import("./impl/ClipboardHistoryTool"), "ClipboardHistoryTool"),
   },
   {
     id: "api-tester",
@@ -1066,6 +1087,16 @@ export const TOOLS: Tool[] = [
     keywords: ["devchoice", "production", "sre", "observability", "opentelemetry", "pooling", "pgbouncer", "nginx", "backup", "dr", "runbook", "incident", "go live", "checklist", "oomkilled", "504"],
     route: "/tools/devchoice-production",
     component: L(() => import("./impl/DevChoiceProduction"), "DevChoiceProduction"),
+  },
+  {
+    id: "devchoice-news",
+    name: "Tech News Feed",
+    description: "Live engineering, architecture, database, AI, and DevOps news from Hacker News and DEV.to",
+    category: "devchoice",
+    icon: ScrollText,
+    keywords: ["devchoice", "news", "tech", "hacker news", "dev.to", "articles", "trends", "updates"],
+    route: "/tools/devchoice-news",
+    component: L(() => import("./impl/DevChoiceNews"), "DevChoiceNews"),
   },
 ];
 

@@ -64,6 +64,7 @@ function resolveProviderConfig(opts?: StreamOptions) {
     deepseek: { model: opts?.model || s.deepseekModel, key: s.deepseekKey, configured: !!s.deepseekKey && !!(opts?.model || s.deepseekModel) },
     openrouter: { model: opts?.model || s.openrouterModel, key: s.openrouterKey, configured: !!s.openrouterKey && !!(opts?.model || s.openrouterModel) },
     mistral: { model: opts?.model || s.mistralModel, key: s.mistralKey, configured: !!s.mistralKey && !!(opts?.model || s.mistralModel) },
+    custom: { model: opts?.model || s.customModel, key: s.customKey, configured: !!s.customBaseUrl.trim() && !!(opts?.model || s.customModel) },
   };
   return { s, provider, ...map[provider] };
 }
@@ -215,17 +216,28 @@ export async function aiChat(messages: ChatMessage[], opts?: StreamOptions): Pro
     return json.choices?.[0]?.message?.content ?? "";
   }
 
-  // OpenAI-compatible default
+  // OpenAI-compatible default (openai & custom)
+  const isCustom = provider === "custom";
+  const baseUrl = (isCustom ? s.customBaseUrl : s.openaiBaseUrl).replace(/\/$/, "");
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  if (isCustom && s.customHeaders.trim()) {
+    try {
+      Object.assign(headers, JSON.parse(s.customHeaders) as Record<string, string>);
+    } catch {
+      // ignore invalid JSON custom headers
+    }
+  }
   const res = await executeRequest(
     {
       method: "POST",
-      url: `${s.openaiBaseUrl.replace(/\/$/, "")}/chat/completions`,
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      url: `${baseUrl}/chat/completions`,
+      headers,
       body: JSON.stringify({ model, messages, temperature: temp, max_tokens: maxTokens }),
     },
     opts?.signal,
   );
-  if (!res.ok) throw new AiHttpError(res.status, formatAiError("OpenAI", res.status, res.body));
+  if (!res.ok) throw new AiHttpError(res.status, formatAiError(isCustom ? "Custom AI" : "OpenAI", res.status, res.body));
   const json = JSON.parse(res.body);
   return json.choices?.[0]?.message?.content ?? "";
 }
@@ -279,9 +291,17 @@ export async function aiStreamChat(
       url = "https://api.mistral.ai/v1/chat/completions";
       headers = { ...headers, Authorization: `Bearer ${key}` };
       body = JSON.stringify({ model, messages, stream: true, temperature: temp, max_tokens: maxTokens });
-    } else if (provider === "openai") {
-      url = `${s.openaiBaseUrl.replace(/\/$/, "")}/chat/completions`;
-      headers = { ...headers, Authorization: `Bearer ${key}` };
+    } else if (provider === "openai" || provider === "custom") {
+      const isCustom = provider === "custom";
+      url = `${(isCustom ? s.customBaseUrl : s.openaiBaseUrl).replace(/\/$/, "")}/chat/completions`;
+      if (key) headers = { ...headers, Authorization: `Bearer ${key}` };
+      if (isCustom && s.customHeaders.trim()) {
+        try {
+          headers = { ...headers, ...(JSON.parse(s.customHeaders) as Record<string, string>) };
+        } catch {
+          // ignore invalid JSON headers
+        }
+      }
       body = JSON.stringify({ model, messages, stream: true, temperature: temp, max_tokens: maxTokens });
     } else if (provider === "gemini") {
       url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
@@ -404,5 +424,6 @@ export function aiDestinationLabel(): string {
   if (cfg.provider === "deepseek") return "DeepSeek API (api.deepseek.com)";
   if (cfg.provider === "openrouter") return "OpenRouter API (openrouter.ai)";
   if (cfg.provider === "mistral") return "Mistral AI (api.mistral.ai)";
+  if (cfg.provider === "custom") return `Custom AI (${cfg.customBaseUrl})`;
   return `external API (${cfg.openaiBaseUrl})`;
 }

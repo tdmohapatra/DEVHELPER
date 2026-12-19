@@ -1,14 +1,25 @@
 import { useMemo, useState } from "react";
-import { Info, TriangleAlert } from "lucide-react";
+import { Info, TriangleAlert, TerminalSquare } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { CopyButton } from "@/components/CopyButton";
 import { COMMAND_GROUPS, type CheatCommand } from "@/tools/lib/commandCheatsheet";
+import { useAppStore } from "@/stores/useAppStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import { cn } from "@/lib/utils";
 
-function CommandRow({ c, showGroup }: { c: CheatCommand; showGroup?: string }) {
+function CommandRow({
+  c,
+  showGroup,
+  onSendToCmd,
+}: {
+  c: CheatCommand;
+  showGroup?: string;
+  onSendToCmd: (cmd: string) => void;
+}) {
   return (
     <div className={cn("flex items-center gap-3 px-3 py-2", c.danger && "bg-destructive/5")}>
       <div className="min-w-0 flex-1">
@@ -27,14 +38,31 @@ function CommandRow({ c, showGroup }: { c: CheatCommand; showGroup?: string }) {
           )}
         </div>
       </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="h-7 px-2 text-xs shrink-0"
+        title="Open in Integrated Terminal (CMD / PowerShell)"
+        onClick={() => onSendToCmd(c.cmd)}
+      >
+        <TerminalSquare className="size-3.5" /> CMD
+      </Button>
       <CopyButton value={c.cmd} className="shrink-0" />
     </div>
   );
 }
 
 export function CommandCheatsheet() {
+  const openTool = useAppStore((s) => s.openTool);
+  const dispatchHandoff = usePlatformStore((s) => s.dispatchHandoff);
+  const activeProfile = usePlatformStore((s) => s.activeProfile);
   const [query, setQuery] = useState("");
   const [activeGroup, setActiveGroup] = useState(COMMAND_GROUPS[0].id);
+
+  const sendToCmd = (command: string) => {
+    dispatchHandoff({ kind: "open-terminal", cwd: activeProfile?.path || "", command });
+    openTool("terminal");
+  };
 
   const searching = query.trim().length > 0;
 
@@ -81,7 +109,7 @@ export function CommandCheatsheet() {
           <div className="overflow-hidden rounded-lg border border-border">
             {filtered.map((c, i) => (
               <div key={`${c.group}-${c.cmd}`} className={i > 0 ? "border-t border-border" : ""}>
-                <CommandRow c={c} showGroup={c.group} />
+                <CommandRow c={c} showGroup={c.group} onSendToCmd={sendToCmd} />
               </div>
             ))}
           </div>
@@ -111,7 +139,7 @@ export function CommandCheatsheet() {
                 <div className="overflow-hidden rounded-lg border border-border">
                   {commands.map((c, i) => (
                     <div key={c.cmd} className={i > 0 ? "border-t border-border" : ""}>
-                      <CommandRow c={c} />
+                      <CommandRow c={c} onSendToCmd={sendToCmd} />
                     </div>
                   ))}
                 </div>

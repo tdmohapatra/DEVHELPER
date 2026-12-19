@@ -5,22 +5,26 @@ import {
   Bookmark,
   BookmarkCheck,
   Clock,
+  Compass,
   Copy,
   ExternalLink,
+  FileCode2,
   FileText,
   Globe,
   Home,
   Image as ImageIcon,
   Layers,
+  ListTree,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
+  Sparkles,
   Trash2,
   X,
-  Compass,
 } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
@@ -28,11 +32,14 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "@/components/ui/toast";
 import { executeRequest } from "@/lib/http";
+import { aiStreamChat } from "@/lib/ai";
 import { isTauri } from "@/lib/platform";
 import { useBrowserStore } from "@/stores/useBrowserStore";
 import {
+  blocksToMarkdown,
   normalizeAddressBarUrl,
   parseHtmlForBrowser,
+  resolveAddressBarInput,
   type BrowserViewMode,
   type ParsedWebPage,
 } from "@/tools/lib/browserParser";
@@ -133,7 +140,13 @@ function LiteImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-export function CustomBrowser() {
+export interface CustomBrowserProps {
+  initialUrl?: string;
+  embedded?: boolean;
+  onClose?: () => void;
+}
+
+export function CustomBrowser({ initialUrl, embedded = false, onClose }: CustomBrowserProps = {}) {
   const {
     homeUrl,
     defaultMode,
@@ -146,10 +159,11 @@ export function CustomBrowser() {
     clearHistory,
   } = useBrowserStore();
 
+  const startUrl = initialUrl || homeUrl;
   const [mode, setMode] = useState<BrowserViewMode>(defaultMode);
-  const [addressInput, setAddressInput] = useState(homeUrl);
-  const [currentUrl, setCurrentUrl] = useState(homeUrl);
-  const [navStack, setNavStack] = useState<string[]>([homeUrl]);
+  const [addressInput, setAddressInput] = useState(startUrl);
+  const [currentUrl, setCurrentUrl] = useState(startUrl);
+  const [navStack, setNavStack] = useState<string[]>([startUrl]);
   const [navIndex, setNavIndex] = useState(0);
 
   const [loading, setLoading] = useState(false);
@@ -157,7 +171,7 @@ export function CustomBrowser() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [page, setPage] = useState<ParsedWebPage | null>(null);
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(!embedded);
   const [sidebarTab, setSidebarTab] = useState<"bookmarks" | "history">("bookmarks");
 
   const [findOpen, setFindOpen] = useState(false);
@@ -165,19 +179,47 @@ export function CustomBrowser() {
   const [showSpeedDial, setShowSpeedDial] = useState<boolean>(false);
   const [speedDialCategory, setSpeedDialCategory] = useState<"All" | "Docs" | "Tools" | "AI & Cloud" | "Healthcare">("All");
   const [speedDialSearch, setSpeedDialSearch] = useState<string>("");
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [fontScale, setFontScale] = useState<"sm" | "md" | "lg">("md");
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiAnswer, setAiAnswer] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
 
   const isBookmarked = useMemo(
     () => bookmarks.some((b) => b.url === currentUrl),
     [bookmarks, currentUrl]
   );
 
+  const addressSuggestions = useMemo(() => {
+    const q = addressInput.trim().toLowerCase();
+    if (!q || q === currentUrl.toLowerCase()) return [];
+    const seen = new Set<string>();
+    const out: { title: string; url: string; source: "Bookmark" | "History" | "Speed Dial" }[] = [];
+    const add = (title: string, url: string, source: "Bookmark" | "History" | "Speed Dial") => {
+      if (seen.has(url)) return;
+      if (title.toLowerCase().includes(q) || url.toLowerCase().includes(q)) {
+        seen.add(url);
+        out.push({ title, url, source });
+      }
+    };
+    bookmarks.forEach((b) => add(b.title, b.url, "Bookmark"));
+    history.forEach((h) => add(h.title, h.url, "History"));
+    COMMONLY_USED_WEBSITES.forEach((s) => add(s.name, s.url, "Speed Dial"));
+    return out.slice(0, 6);
+  }, [addressInput, currentUrl, bookmarks, history]);
+
   const loadPage = useCallback(
     async (rawUrl: string, opts?: { pushNav?: boolean; targetMode?: BrowserViewMode }) => {
       setShowSpeedDial(false);
-      const normalized = normalizeAddressBarUrl(rawUrl);
+      setSuggestionsOpen(false);
+      const normalized = resolveAddressBarInput(rawUrl);
       if (!normalized) {
-        setErrorMsg("Invalid URL. Please enter a valid http:// or https:// web address.");
+        setErrorMsg("Invalid URL or empty query. Enter an http(s) URL or search phrase.");
         return;
       }
 
@@ -185,6 +227,8 @@ export function CustomBrowser() {
       setAddressInput(normalized);
       setCurrentUrl(normalized);
       setErrorMsg(null);
+      setAiAnswer("");
+      setOutlineOpen(false);
 
       if (opts?.pushNav !== false) {
         setNavStack((prev) => {
@@ -267,11 +311,11 @@ export function CustomBrowser() {
   );
 
   useEffect(() => {
-    void loadPage(homeUrl, { pushNav: false });
+    void loadPage(startUrl, { pushNav: false });
     return () => abortRef.current?.abort();
-    // Initial home navigation only on mount
+    // Initial navigation on mount or when embedded initialUrl changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initialUrl]);
 
   const handleModeChange = (nextMode: BrowserViewMode) => {
     setMode(nextMode);
@@ -319,6 +363,87 @@ export function CustomBrowser() {
     toast.success("Copied page text to clipboard");
   };
 
+  const copyPageMarkdown = async () => {
+    if (!page) return;
+    await navigator.clipboard.writeText(blocksToMarkdown(page));
+    toast.success("Copied page as Markdown");
+  };
+
+  const readingStats = useMemo(() => {
+    if (!page?.plainText) return { words: 0, minutes: 0 };
+    const words = page.plainText.trim().split(/\s+/).filter(Boolean).length;
+    return { words, minutes: Math.max(1, Math.round(words / 220)) };
+  }, [page?.plainText]);
+
+  const headingsList = useMemo(() => {
+    if (!page) return [];
+    return page.blocks
+      .map((b, idx) => (b.kind === "heading" ? { idx, level: b.level, text: b.text } : null))
+      .filter((x): x is { idx: number; level: 1 | 2 | 3 | 4 | 5 | 6; text: string } => x !== null);
+  }, [page]);
+
+  const runAiReader = useCallback(
+    async (customQuestion?: string) => {
+      if (!page?.plainText) return;
+      aiAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      aiAbortRef.current = ctrl;
+      setAiOpen(true);
+      setAiLoading(true);
+      setAiAnswer("");
+      const snippet = page.plainText.slice(0, 8000);
+      const userTask = customQuestion?.trim()
+        ? `Answer this question about the web page "${page.title}" (${page.url}):\n\nQuestion: ${customQuestion.trim()}\n\nPage content:\n${snippet}`
+        : `Summarize the key takeaways, main points, and actionable insights from "${page.title}" (${page.url}) in concise bullet points:\n\n${snippet}`;
+      try {
+        await aiStreamChat(
+          [
+            {
+              role: "system",
+              content: "You are a concise technical reading assistant. Use crisp bullet points and markdown.",
+            },
+            { role: "user", content: userTask },
+          ],
+          (delta) => setAiAnswer((prev) => prev + delta),
+          { signal: ctrl.signal }
+        );
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          setAiAnswer(
+            err instanceof Error
+              ? `AI unavailable: ${err.message}`
+              : "AI unavailable. Configure an AI provider in Settings."
+          );
+        }
+      } finally {
+        if (!ctrl.signal.aborted) setAiLoading(false);
+      }
+    },
+    [page]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        addressInputRef.current?.focus();
+        addressInputRef.current?.select();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFindOpen(true);
+      } else if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        goBack();
+      } else if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        goForward();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canGoBack, canGoForward, navIndex, navStack]);
+
   const findMatchesCount = useMemo(() => {
     const q = findQuery.trim().toLowerCase();
     if (!q || !page?.plainText) return 0;
@@ -332,44 +457,7 @@ export function CustomBrowser() {
     return count;
   }, [findQuery, page?.plainText]);
 
-  return (
-    <ToolShell
-      toolId="custom-browser"
-      title="Custom Browser"
-      description="Multi-mode web reader with Text Mode, Low Quality Image Mode, Original Sandbox Mode, bookmarks & history"
-      fullBleed
-      actions={
-        <div className="flex items-center gap-1.5">
-          {statusInfo?.status && (
-            <Badge variant={statusInfo.status < 400 ? "success" : "destructive"}>
-              HTTP {statusInfo.status} · {statusInfo.timeMs}ms
-            </Badge>
-          )}
-          <Button
-            size="sm"
-            variant={findOpen ? "secondary" : "ghost"}
-            onClick={() => setFindOpen((v) => !v)}
-            title="Find in page"
-          >
-            <Search className="mr-1 h-3.5 w-3.5" />
-            Find
-          </Button>
-          <Button size="sm" variant="ghost" onClick={copyPageText} title="Copy extracted text">
-            <Copy className="mr-1 h-3.5 w-3.5" />
-            Copy Text
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => openExternal(currentUrl)}
-            title="Open in default system browser"
-          >
-            <ExternalLink className="mr-1 h-3.5 w-3.5" />
-            External
-          </Button>
-        </div>
-      }
-    >
+  const browserBody = (
       <div className="flex h-full min-h-0 flex-col bg-background">
         {/* Navigation + View Mode Toolbar */}
         <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card/50 px-3 py-2">
@@ -427,13 +515,55 @@ export function CustomBrowser() {
             <div className="relative flex-1">
               <Globe className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <Input
+                ref={addressInputRef}
                 value={addressInput}
-                onChange={(e) => setAddressInput(e.target.value)}
-                placeholder="https://developer.mozilla.org/..."
+                onFocus={() => setSuggestionsOpen(true)}
+                onBlur={() => setTimeout(() => setSuggestionsOpen(false), 150)}
+                onChange={(e) => {
+                  setAddressInput(e.target.value);
+                  setSuggestionsOpen(true);
+                }}
+                placeholder="Enter URL or search web (Ctrl+L)..."
                 className="h-8 pl-8 pr-8 font-mono text-xs"
               />
               {loading && (
                 <Loader2 className="absolute right-2.5 top-2 h-4 w-4 animate-spin text-primary" />
+              )}
+              {suggestionsOpen && addressInput.trim() && (addressSuggestions.length > 0 || !addressInput.includes(".")) && (
+                <div className="absolute left-0 right-0 top-9 z-40 overflow-hidden rounded-lg border border-border bg-popover shadow-lg">
+                  {addressSuggestions.map((s) => (
+                    <button
+                      key={s.url}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        void loadPage(s.url);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-muted/70"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-foreground">{s.title}</div>
+                        <div className="truncate font-mono text-[10px] text-muted-foreground">{s.url}</div>
+                      </div>
+                      <Badge variant="outline" className="shrink-0 text-[9px]">{s.source}</Badge>
+                    </button>
+                  ))}
+                  {!/^https?:\/\//i.test(addressInput.trim()) && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        void loadPage(addressInput);
+                      }}
+                      className="flex w-full items-center gap-2 border-t border-border/60 bg-muted/30 px-3 py-2 text-left text-xs text-primary hover:bg-muted/70"
+                    >
+                      <Search className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        {addressInput.includes(".") ? `Go to ${addressInput.trim()}` : `Search web for "${addressInput.trim()}"`}
+                      </span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             <Button size="sm" type="submit" disabled={loading}>
@@ -504,6 +634,55 @@ export function CustomBrowser() {
               Original Mode
             </button>
           </div>
+          {embedded && (
+            <div className="ml-auto flex items-center gap-1">
+              {statusInfo?.status && (
+                <Badge variant={statusInfo.status < 400 ? "success" : "destructive"} className="text-[10px]">
+                  {statusInfo.status} · {statusInfo.timeMs}ms
+                </Badge>
+              )}
+              {page && mode !== "original" && (
+                <Button
+                  size="sm"
+                  variant={aiOpen ? "secondary" : "ghost"}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => (aiAnswer ? setAiOpen((v) => !v) : void runAiReader())}
+                  title="AI Summarize & Ask Page"
+                >
+                  <Sparkles className="mr-1 h-3.5 w-3.5 text-primary" /> AI
+                </Button>
+              )}
+              <Button
+                size="icon"
+                variant={findOpen ? "secondary" : "ghost"}
+                className="h-7 w-7"
+                onClick={() => setFindOpen((v) => !v)}
+                title="Find in page (Ctrl+F)"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                onClick={() => openExternal(currentUrl)}
+                title="Open in external browser"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </Button>
+              {onClose && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7"
+                  onClick={onClose}
+                  title="Close split browser"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Find in page bar */}
@@ -670,6 +849,9 @@ export function CustomBrowser() {
                   <Button size="sm" onClick={() => loadPage(currentUrl, { pushNav: false })}>
                     Retry
                   </Button>
+                  <Button size="sm" variant="secondary" onClick={() => handleModeChange("original")}>
+                    Try Original Sandbox Mode
+                  </Button>
                   <Button size="sm" variant="outline" onClick={() => openExternal(currentUrl)}>
                     Open in System Browser
                   </Button>
@@ -789,8 +971,11 @@ export function CustomBrowser() {
                     {page.hasRobotsNoIndex && (
                       <Badge variant="warning">robots: noindex declared</Badge>
                     )}
+                    {readingStats.words > 0 && (
+                      <span>~{readingStats.minutes} min read · {readingStats.words} words</span>
+                    )}
                     {statusInfo?.sizeBytes != null && (
-                      <span>Fetched {(statusInfo.sizeBytes / 1024).toFixed(1)} KB</span>
+                      <span>· {(statusInfo.sizeBytes / 1024).toFixed(1)} KB</span>
                     )}
                     <span>· {page.links.length} links</span>
                     {mode === "lite" && <span>· {page.images.length} images</span>}
@@ -801,9 +986,121 @@ export function CustomBrowser() {
                       {highlightText(page.description, findQuery)}
                     </p>
                   )}
+
+                  {/* Smart Reader Action Strip */}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant={aiOpen ? "default" : "outline"}
+                      className="h-7 text-xs"
+                      onClick={() => (aiAnswer ? setAiOpen((v) => !v) : void runAiReader())}
+                    >
+                      <Sparkles className="mr-1 h-3 w-3" />
+                      {aiLoading ? "Summarizing..." : "AI Summarize"}
+                    </Button>
+                    {headingsList.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant={outlineOpen ? "secondary" : "outline"}
+                        className="h-7 text-xs"
+                        onClick={() => setOutlineOpen((v) => !v)}
+                      >
+                        <ListTree className="mr-1 h-3 w-3" />
+                        Outline ({headingsList.length})
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" className="h-7 text-xs" onClick={copyPageMarkdown}>
+                      <FileCode2 className="mr-1 h-3 w-3" />
+                      Copy Markdown
+                    </Button>
+                    <div className="ml-auto flex items-center rounded-md border border-border bg-muted/30 p-0.5 text-[11px]">
+                      {(["sm", "md", "lg"] as const).map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => setFontScale(sz)}
+                          className={cn(
+                            "rounded px-1.5 py-0.5 uppercase transition-colors",
+                            fontScale === sz ? "bg-background font-semibold text-foreground shadow-sm" : "text-muted-foreground"
+                          )}
+                          title={`Font size: ${sz}`}
+                        >
+                          {sz === "sm" ? "A-" : sz === "md" ? "A" : "A+"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {outlineOpen && headingsList.length > 0 && (
+                    <div className="mt-3 max-h-48 overflow-auto rounded-lg border border-border bg-muted/30 p-2.5 text-xs">
+                      <div className="mb-1.5 font-semibold text-muted-foreground">Page Outline</div>
+                      <div className="space-y-1">
+                        {headingsList.map((h) => (
+                          <button
+                            key={h.idx}
+                            type="button"
+                            onClick={() => {
+                              document.getElementById(`cb-heading-${h.idx}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            }}
+                            style={{ paddingLeft: `${Math.max(0, h.level - 1) * 10}px` }}
+                            className="block w-full truncate text-left text-foreground/85 hover:text-primary"
+                          >
+                            {h.text}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {aiOpen && (
+                    <div className="mt-3 space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 font-semibold text-primary">
+                          <Sparkles className="h-3.5 w-3.5" /> AI Page Assistant
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => void runAiReader()}>
+                            Re-summarize
+                          </Button>
+                          <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setAiOpen(false)}>
+                            <X className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </div>
+                      <form
+                        className="flex items-center gap-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (aiPrompt.trim()) void runAiReader(aiPrompt);
+                        }}
+                      >
+                        <Input
+                          value={aiPrompt}
+                          onChange={(e) => setAiPrompt(e.target.value)}
+                          placeholder="Ask a question about this page..."
+                          className="h-7 text-xs"
+                        />
+                        <Button size="sm" type="submit" className="h-7 px-2.5 text-xs" disabled={aiLoading || !aiPrompt.trim()}>
+                          <Send className="h-3 w-3" />
+                        </Button>
+                      </form>
+                      {(aiAnswer || aiLoading) && (
+                        <div className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-border/60 bg-background/80 p-2.5 leading-relaxed text-foreground">
+                          {aiAnswer || "Thinking..."}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </header>
 
-                <div className="space-y-4 text-sm leading-7">
+                <div
+                  className={cn(
+                    "space-y-4",
+                    fontScale === "sm" && "text-xs leading-6",
+                    fontScale === "md" && "text-sm leading-7",
+                    fontScale === "lg" && "text-base leading-8"
+                  )}
+                >
                   {page.blocks.length === 0 && (
                     <p className="text-muted-foreground">
                       No readable text blocks extracted. Try switching to Original Mode or opening externally.
@@ -816,7 +1113,7 @@ export function CustomBrowser() {
                           ? "mt-6 text-lg font-semibold tracking-tight"
                           : "mt-4 text-base font-semibold";
                       return (
-                        <div key={i} className={cls}>
+                        <div id={`cb-heading-${i}`} key={i} className={cls}>
                           {highlightText(block.text, findQuery)}
                         </div>
                       );
@@ -938,6 +1235,51 @@ export function CustomBrowser() {
           </div>
         </div>
       </div>
+  );
+
+  if (embedded) {
+    return browserBody;
+  }
+
+  return (
+    <ToolShell
+      toolId="custom-browser"
+      title="Custom Browser"
+      description="Multi-mode web reader with Text Mode, Low Quality Image Mode, Original Sandbox Mode, bookmarks & history"
+      fullBleed
+      actions={
+        <div className="flex items-center gap-1.5">
+          {statusInfo?.status && (
+            <Badge variant={statusInfo.status < 400 ? "success" : "destructive"}>
+              HTTP {statusInfo.status} · {statusInfo.timeMs}ms
+            </Badge>
+          )}
+          <Button
+            size="sm"
+            variant={findOpen ? "secondary" : "ghost"}
+            onClick={() => setFindOpen((v) => !v)}
+            title="Find in page"
+          >
+            <Search className="mr-1 h-3.5 w-3.5" />
+            Find
+          </Button>
+          <Button size="sm" variant="ghost" onClick={copyPageText} title="Copy extracted text">
+            <Copy className="mr-1 h-3.5 w-3.5" />
+            Copy Text
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => openExternal(currentUrl)}
+            title="Open in default system browser"
+          >
+            <ExternalLink className="mr-1 h-3.5 w-3.5" />
+            External
+          </Button>
+        </div>
+      }
+    >
+      {browserBody}
     </ToolShell>
   );
 }

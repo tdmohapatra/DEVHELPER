@@ -464,6 +464,36 @@ pub fn git_exec(repo_path: String, args: Vec<String>, confirmed: bool) -> Result
     }
 }
 
+/// Apply a single diff hunk patch via `git apply` (with optional `--cached` for hunk-level staging).
+#[tauri::command]
+pub fn git_apply_patch(repo_path: String, patch: String, cached: bool) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut cmd = super::hidden_command("git");
+    cmd.arg("-C").arg(&repo_path).arg("apply");
+    if cached {
+        cmd.arg("--cached");
+    }
+    cmd.arg("--unidiff-zero").arg("-");
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn git apply: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("Failed to write patch to git apply stdin: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("git apply failed: {e}"))?;
+    if out.status.success() {
+        Ok("Applied hunk".into())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 #[tauri::command]
 pub fn list_windows_services() -> Result<Vec<WinServiceInfo>, String> {
     #[cfg(target_os = "windows")]

@@ -2,6 +2,10 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 export type Theme = "dark" | "light";
+export type DensityMode = "comfortable" | "compact";
+export type ThemePreset = "default" | "midnight" | "tokyo-night" | "nord" | "high-contrast" | "cyber-neon";
+export type AccentColor = "default" | "blue" | "emerald" | "violet" | "amber" | "rose";
+export type CodeFontSize = 12 | 13 | 14 | 16;
 
 /** A view is either a special page or a tool id. */
 export type View =
@@ -32,6 +36,11 @@ interface DashboardSections {
 
 interface AppState {
   theme: Theme;
+  density: DensityMode;
+  themePreset: ThemePreset;
+  accentColor: AccentColor;
+  codeFontSize: CodeFontSize;
+  reduceMotion: boolean;
   favorites: string[];
   recent: string[]; // most-recent first
   view: View;
@@ -50,9 +59,20 @@ interface AppState {
   pinnedJumps: string[];
   customShortcuts: Record<string, string>;
   splitToolId: string | null;
+  hiddenCategories: string[];
+  hiddenTools: string[];
 
   toggleTheme: () => void;
   setTheme: (t: Theme) => void;
+  setDensity: (d: DensityMode) => void;
+  setThemePreset: (p: ThemePreset) => void;
+  setAccentColor: (a: AccentColor) => void;
+  setCodeFontSize: (s: CodeFontSize) => void;
+  setReduceMotion: (r: boolean) => void;
+  toggleCategoryVisibility: (catId: string) => void;
+  showAllCategories: () => void;
+  toggleToolVisibility: (toolId: string) => void;
+  showAllTools: () => void;
   toggleFavorite: (toolId: string) => void;
   isFavorite: (toolId: string) => boolean;
   openTool: (toolId: string) => void;
@@ -101,6 +121,11 @@ export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
       theme: "dark",
+      density: "comfortable",
+      themePreset: "default",
+      accentColor: "default",
+      codeFontSize: 13,
+      reduceMotion: false,
       favorites: [],
       recent: [],
       view: { kind: "dashboard" },
@@ -111,6 +136,8 @@ export const useAppStore = create<AppState>()(
       pinnedJumps: DEFAULT_JUMPS,
       customShortcuts: {},
       splitToolId: null,
+      hiddenCategories: [],
+      hiddenTools: [],
 
       toggleTheme: () => {
         const next = get().theme === "dark" ? "light" : "dark";
@@ -120,6 +147,50 @@ export const useAppStore = create<AppState>()(
         set({ theme: t });
         document.documentElement.classList.toggle("dark", t === "dark");
       },
+      setDensity: (density) => {
+        set({ density });
+        if (typeof document !== "undefined") {
+          document.documentElement.dataset.density = density;
+        }
+      },
+      setThemePreset: (themePreset) => {
+        set({ themePreset });
+        if (typeof document !== "undefined") {
+          document.documentElement.dataset.preset = themePreset;
+        }
+      },
+      setAccentColor: (accentColor) => {
+        set({ accentColor });
+        if (typeof document !== "undefined") {
+          document.documentElement.dataset.accent = accentColor;
+        }
+      },
+      setCodeFontSize: (codeFontSize) => {
+        set({ codeFontSize });
+        if (typeof document !== "undefined") {
+          document.documentElement.style.setProperty("--code-font-size", `${codeFontSize}px`);
+        }
+      },
+      setReduceMotion: (reduceMotion) => {
+        set({ reduceMotion });
+        if (typeof document !== "undefined") {
+          document.documentElement.dataset.reduceMotion = reduceMotion ? "true" : "false";
+        }
+      },
+      toggleCategoryVisibility: (catId) =>
+        set((s) => ({
+          hiddenCategories: s.hiddenCategories.includes(catId)
+            ? s.hiddenCategories.filter((id) => id !== catId)
+            : [...s.hiddenCategories, catId],
+        })),
+      showAllCategories: () => set({ hiddenCategories: [] }),
+      toggleToolVisibility: (toolId) =>
+        set((s) => ({
+          hiddenTools: s.hiddenTools.includes(toolId)
+            ? s.hiddenTools.filter((id) => id !== toolId)
+            : [...s.hiddenTools, toolId],
+        })),
+      showAllTools: () => set({ hiddenCategories: [], hiddenTools: [] }),
       toggleFavorite: (toolId) =>
         set((s) => ({
           favorites: s.favorites.includes(toolId)

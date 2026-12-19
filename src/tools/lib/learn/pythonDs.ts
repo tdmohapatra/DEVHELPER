@@ -602,4 +602,179 @@ print("Optimum:", res.x)`,
     revisionNotes: ["Jupyter for exploration; extract tested `.py` modules for production."],
     tags: ["jupyter", "scipy", "workflow", "python"],
   },
+  {
+    id: "ds-stats-ab-testing",
+    topic: "python-ds",
+    subtopic: "Statistics & Probability",
+    level: "intermediate",
+    mustKnow: true,
+    question: "How do you design an A/B test, interpret p-values/confidence intervals, and apply Bayes' theorem?",
+    answer:
+      "- **Hypothesis testing**: Choose baseline conversion, minimum detectable effect (MDE), $\\alpha = 0.05$, and power $1 - \\beta = 0.80$ *before* running the test to compute sample size.\n- **p-value**: Probability of observing a difference at least as extreme assuming $H_0$ is true (not the probability $H_0$ is true).\n- **Confidence Interval**: 95% CI that excludes 0 (or 1 for ratios) corresponds to $p < 0.05$.\n- **Bayes' Theorem**: $P(A|B) = \\frac{P(B|A)P(A)}{P(B)}$ updates prior belief with observed likelihood.",
+    language: "python",
+    code: `from scipy import stats
+
+# Two-sample t-test for A/B conversion/revenue
+t_stat, p_val = stats.ttest_ind(variant_b, variant_a, equal_var=False)
+print(f"t={t_stat:.3f}, p={p_val:.4f}")`,
+    useCases: ["Product A/B experiments, medical/fraud base-rate reasoning with Bayes' theorem"],
+    commonMistakes: ["Peeking at p-values daily and stopping early (inflates false positive rate)"],
+    prosCons: {
+      pros: ["Frequentist tests give clear error bounds; Bayesian A/B gives direct P(B > A)"],
+      cons: ["Underpowered tests miss real effects; multiple testing requires Bonferroni/FDR correction"],
+    },
+    bestPractices: ["Pre-register sample size and primary metric; check SRM (Sample Ratio Mismatch) first."],
+    exercises: ["Compute required sample size per arm for a 5% -> 6% conversion lift at 80% power."],
+    revisionNotes: ["p-value != P(H0|data); never peek without sequential testing; check SRM."],
+    tags: ["statistics", "ab-testing", "bayes", "hypothesis-testing"],
+  },
+  {
+    id: "ds-sql-cohort-windows",
+    topic: "python-ds",
+    subtopic: "Data Wrangling & SQL for DS",
+    level: "intermediate",
+    mustKnow: true,
+    question: "How do you write cohort retention queries with window functions and handle class imbalance?",
+    answer:
+      "- **Window Functions**: `ROW_NUMBER()`, `LAG()`/`LEAD()`, and `FIRST_VALUE() OVER (PARTITION BY ...)` compute user sequences and retention without self-joins.\n- **Cohort Retention**: Group users by first-seen `cohort_month`, compute `month_offset`, count distinct active users, and divide by month-0 cohort size.\n- **Class Imbalance**: Use stratified splits, class weights (`class_weight='balanced'`), or threshold tuning before reaching for SMOTE.",
+    language: "sql",
+    code: `WITH cohorts AS (
+  SELECT user_id, DATE_TRUNC('month', MIN(event_at)) AS cohort_month
+  FROM events GROUP BY user_id
+),
+activity AS (
+  SELECT c.cohort_month,
+         EXTRACT(MONTH FROM AGE(DATE_TRUNC('month', e.event_at), c.cohort_month)) AS m_offset,
+         COUNT(DISTINCT e.user_id) AS active_users
+  FROM events e JOIN cohorts c ON e.user_id = c.user_id
+  GROUP BY 1, 2
+)
+SELECT cohort_month, m_offset,
+       ROUND(100.0 * active_users / FIRST_VALUE(active_users) OVER (PARTITION BY cohort_month ORDER BY m_offset), 2) AS retention_pct
+FROM activity;`,
+    useCases: ["SaaS retention tables, deduplication with ROW_NUMBER() = 1, imbalanced fraud/churn modeling"],
+    commonMistakes: ["Applying SMOTE *before* train/validation split (leaks synthetic neighbors into validation)"],
+    prosCons: {
+      pros: ["CTEs + window functions keep analytical SQL readable and single-pass"],
+      cons: ["Oversampling alters predicted probabilities (requires calibration afterward)"],
+    },
+    bestPractices: ["Use `class_weight='balanced'` + PR-AUC first; calibrate probabilities if thresholded."],
+    exercises: ["Write a SQL query using `LAG()` to compute days between consecutive orders per customer."],
+    revisionNotes: ["ROW_NUMBER=unique, RANK=gaps, DENSE_RANK=no gaps; resample only inside CV train folds."],
+    tags: ["sql", "window-functions", "cohort", "imbalance"],
+  },
+  {
+    id: "ds-ml-trees-clustering",
+    topic: "python-ds",
+    subtopic: "Supervised & Unsupervised ML",
+    level: "intermediate",
+    mustKnow: true,
+    question: "How do Random Forest, XGBoost/LightGBM, PCA, K-Means, and L1/L2 regularization compare?",
+    answer:
+      "- **Bagging (Random Forest)**: Deep parallel trees on bootstrap samples reduce **variance**.\n- **Boosting (XGBoost/LightGBM)**: Sequential shallow trees fitting residuals reduce **bias**.\n- **L1 (Lasso) vs L2 (Ridge)**: L1 zeros out weak weights (feature selection); L2 shrinks correlated weights smoothly.\n- **K-Means & PCA**: Always scale features (`StandardScaler`) first because both rely on Euclidean distance / variance.",
+    language: "python",
+    code: `from sklearn.preprocessing import StandardScaler
+from sklearn.decomposition import PCA
+from sklearn.cluster import KMeans
+from sklearn.pipeline import make_pipeline
+
+pipe = make_pipeline(StandardScaler(), PCA(n_components=0.95), KMeans(n_clusters=4, n_init="auto"))
+labels = pipe.fit_predict(X_train)`,
+    useCases: ["Tabular prediction (LightGBM/XGBoost), customer segmentation (K-Means + PCA)"],
+    commonMistakes: ["Running K-Means or PCA on unscaled features (large-magnitude columns dominate)"],
+    prosCons: {
+      pros: ["Tree ensembles handle non-linearities and missing values natively"],
+      cons: ["Trees cannot extrapolate beyond training target range (unlike linear models)"],
+    },
+    bestPractices: ["Start with regularized linear/logistic baseline, then benchmark LightGBM/XGBoost."],
+    exercises: ["Use Elbow + Silhouette score to pick K in K-Means on scaled customer features."],
+    revisionNotes: ["RF=bagging(variance), GBDT=boosting(bias), L1=sparse, L2=shrinkage, scale before PCA/K-Means."],
+    tags: ["ml", "xgboost", "random-forest", "pca", "kmeans", "regularization"],
+  },
+  {
+    id: "ds-eval-metrics-leakage",
+    topic: "python-ds",
+    subtopic: "Model Evaluation & Metrics",
+    level: "intermediate",
+    mustKnow: true,
+    question: "When do you use PR-AUC vs ROC-AUC, and how do you prevent data leakage in cross-validation?",
+    answer:
+      "- **PR-AUC vs ROC-AUC**: On imbalanced data (e.g., 1% positives), ROC-AUC stays artificially high due to huge True Negatives; **PR-AUC** focuses directly on minority precision/recall.\n- **Regression**: `RMSE` penalizes large outliers; `MAE` is robust to outliers; `R^2` measures variance explained.\n- **Data Leakage**: Never fit scalers, encoders, or target-encodings on the full dataset before splitting. Put all transforms inside a `Pipeline`.",
+    language: "python",
+    code: `from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+
+pipe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+scores = cross_val_score(pipe, X, y, cv=StratifiedKFold(5), scoring="average_precision")
+print("Mean PR-AUC:", scores.mean())`,
+    useCases: ["Fraud/churn evaluation, time-series `TimeSeriesSplit`, leakage-free CV"],
+    commonMistakes: ["Using random K-Fold on time-series data (future leaks into past!)"],
+    prosCons: {
+      pros: ["`Pipeline` guarantees fold-level isolation for all preprocessing"],
+      cons: ["`average_precision` depends on class prevalence, unlike ROC-AUC"],
+    },
+    bestPractices: ["Use `TimeSeriesSplit` for temporal data and `GroupKFold` when users/sessions repeat."],
+    exercises: ["Compute Precision, Recall, F1, and PR-AUC at thresholds 0.3, 0.5, and 0.7."],
+    revisionNotes: ["Imbalanced -> PR-AUC; Temporal -> TimeSeriesSplit; Always fit transforms inside Pipeline."],
+    tags: ["evaluation", "pr-auc", "roc-auc", "cross-validation", "leakage"],
+  },
+  {
+    id: "ds-dl-transformers-rag",
+    topic: "python-ds",
+    subtopic: "Deep Learning & NLP / LLMs",
+    level: "advanced",
+    mustKnow: true,
+    question: "How does Transformer self-attention work, and when do you choose Prompting vs RAG vs Fine-Tuning?",
+    answer:
+      "- **Self-Attention**: $\\text{Attention}(Q,K,V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$. Scaling by $\\sqrt{d_k}$ keeps dot-product variance near 1 so softmax gradients don't vanish.\n- **Prompting -> RAG -> Fine-Tuning**: Start with prompting; add **RAG** (embeddings + vector search + reranking) for fresh/private facts with citations; **fine-tune** (LoRA/QLoRA) only for consistent style, format, or domain-specific latency.",
+    language: "python",
+    code: `import numpy as np
+
+def scaled_dot_product_attention(Q, K, V):
+    d_k = Q.shape[-1]
+    scores = (Q @ K.T) / np.sqrt(d_k)
+    weights = np.exp(scores - scores.max(axis=-1, keepdims=True))
+    weights /= weights.sum(axis=-1, keepdims=True)
+    return weights @ V`,
+    useCases: ["Document Q&A (RAG), structured extraction, LLM evaluation pipelines"],
+    commonMistakes: ["Fine-tuning an LLM to memorize frequently changing facts instead of using RAG"],
+    prosCons: {
+      pros: ["RAG is grounded and updatable without retraining; LoRA fine-tuning cuts inference prompt tokens"],
+      cons: ["RAG fails if chunking/retrieval misses the right context (measure Recall@K + Faithfulness)"],
+    },
+    bestPractices: ["Evaluate RAG separately on Retrieval (Recall@K, MRR) and Generation (Faithfulness, Answer Relevance)."],
+    exercises: ["Implement cosine similarity retrieval + top-3 chunk reranking in Python."],
+    revisionNotes: ["Scale attention by sqrt(d_k); RAG for knowledge, Fine-tune for style/behavior."],
+    tags: ["transformers", "attention", "rag", "llm", "fine-tuning"],
+  },
+  {
+    id: "ds-mlops-drift-serving",
+    topic: "python-ds",
+    subtopic: "MLOps & System Design",
+    level: "advanced",
+    mustKnow: true,
+    question: "How do Feature Stores, batch vs real-time serving, and Data vs Concept Drift monitoring work?",
+    answer:
+      "- **Serving**: Use **batch** inference (precomputed table/Redis) when predictions can be cached; use **real-time** REST/gRPC when features depend on live session state.\n- **Feature Store**: Serves identical feature definitions to offline training (point-in-time joins) and online inference to prevent training-serving skew.\n- **Drift**: **Data drift** shifts $P(X)$ (track PSI / KS-test); **Concept drift** shifts $P(Y|X)$ (track delayed ground-truth metrics).",
+    language: "python",
+    code: `import numpy as np
+
+def psi(expected, actual, bins=10):
+    breaks = np.linspace(0, 100, bins + 1)
+    e_perc = np.histogram(expected, np.percentile(expected, breaks))[0] / len(expected) + 1e-6
+    a_perc = np.histogram(actual, np.percentile(expected, breaks))[0] / len(actual) + 1e-6
+    return float(np.sum((a_perc - e_perc) * np.log(a_perc / e_perc)))`,
+    useCases: ["Production fraud/rec-sys serving, canary/shadow A/B rollouts, drift alerting"],
+    commonMistakes: ["Joining offline training features without point-in-time timestamps (future leakage)"],
+    prosCons: {
+      pros: ["Shadow deployments validate latency and predictions with zero user risk"],
+      cons: ["Real-time feature pipelines add operational complexity vs batch scoring"],
+    },
+    bestPractices: ["Log model version + feature vector hash on every prediction for reproducibility."],
+    exercises: ["Design a real-time fraud scoring architecture with <50ms p99 latency and drift alerts."],
+    revisionNotes: ["Batch=cached, Real-time=live; Data drift=P(X), Concept drift=P(Y|X); PSI > 0.2 alerts."],
+    tags: ["mlops", "feature-store", "drift", "serving", "system-design"],
+  },
 ];

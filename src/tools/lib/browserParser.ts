@@ -93,6 +93,34 @@ export function normalizeAddressBarUrl(input: string): string | null {
   }
 }
 
+/**
+ * Smart address bar resolver: accepts direct URLs, localhost/IPs, or search queries
+ * (routing plain-text queries to DuckDuckGo HTML reader-friendly search).
+ */
+export function resolveAddressBarInput(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("javascript:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("file:") ||
+    lower.startsWith("data:")
+  ) {
+    return null;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return normalizeAddressBarUrl(trimmed);
+  }
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return normalizeAddressBarUrl(`http://${trimmed}`);
+  }
+  if (!/\s/.test(trimmed) && trimmed.includes(".")) {
+    return normalizeAddressBarUrl(trimmed);
+  }
+  return `https://html.duckduckgo.com/html/?q=${encodeURIComponent(trimmed)}`;
+}
+
 function cleanText(text: string | null | undefined): string {
   return (text ?? "").replace(/\s+/g, " ").trim();
 }
@@ -305,4 +333,33 @@ export function parseHtmlForBrowser(html: string, baseUrl: string): ParsedWebPag
     images,
     hasRobotsNoIndex,
   };
+}
+
+/**
+ * Converts a parsed page into clean Markdown for notes or documentation.
+ */
+export function blocksToMarkdown(page: ParsedWebPage): string {
+  const out: string[] = [`# ${page.title}`, `> Source: ${page.url}`];
+  if (page.description) out.push(page.description);
+  for (const b of page.blocks) {
+    if (b.kind === "heading") {
+      out.push(`${"#".repeat(b.level)} ${b.text}`);
+    } else if (b.kind === "paragraph") {
+      out.push(b.text);
+    } else if (b.kind === "quote") {
+      out.push(`> ${b.text}`);
+    } else if (b.kind === "code") {
+      out.push(`\`\`\`\n${b.text}\n\`\`\``);
+    } else if (b.kind === "list") {
+      out.push(b.items.map((item, idx) => (b.ordered ? `${idx + 1}. ${item}` : `- ${item}`)).join("\n"));
+    } else if (b.kind === "table") {
+      const header = `| ${b.headers.join(" | ")} |`;
+      const sep = `| ${b.headers.map(() => "---").join(" | ")} |`;
+      const rows = b.rows.map((r) => `| ${r.join(" | ")} |`).join("\n");
+      out.push([header, sep, rows].filter(Boolean).join("\n"));
+    } else if (b.kind === "image") {
+      out.push(`![${b.alt}](${b.src})`);
+    }
+  }
+  return out.join("\n\n").trim();
 }

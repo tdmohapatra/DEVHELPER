@@ -402,7 +402,27 @@ async fn mssql_query(conn_str: &str, sql: &str, cap: usize) -> Result<QueryResul
     // Named instances (localhost\SQLEXPRESS) are resolved to a TCP port first.
     let resolved = resolve_mssql_instance(conn_str).await?;
 
-    let mut config = Config::from_ado_string(&resolved).map_err(|e| e.to_string())?;
+    let mut aad_token: Option<String> = None;
+    let filtered_parts: Vec<&str> = resolved
+        .split(';')
+        .filter(|part| {
+            let trimmed = part.trim();
+            if let Some(rest) = trimmed.strip_prefix("AADToken=") {
+                if !rest.is_empty() {
+                    aad_token = Some(rest.to_string());
+                }
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    let ado_str = filtered_parts.join(";");
+
+    let mut config = Config::from_ado_string(&ado_str).map_err(|e| e.to_string())?;
+    if let Some(tok) = aad_token {
+        config.authentication(tiberius::AuthMethod::AADToken(tok));
+    }
     // Dev-friendly by default: accept self-signed server certs. Skipped when the
     // connection string asks for verification, so TrustServerCertificate=false means
     // what it says instead of being quietly ignored.
@@ -658,6 +678,54 @@ pub async fn db_query(
     max_rows: Option<usize>,
 ) -> Result<QueryResult, String> {
     run(&engine, &conn_str, &sql, max_rows.unwrap_or(1000)).await
+}
+
+/// Run a multi-statement batch inside a single database transaction (`BEGIN` -> statements -> `COMMIT` or `ROLLBACK`).
+#[tauri::command]
+pub async fn db_tx_run(
+    engine: String,
+    conn_str: String,
+    statements: Vec<String>,
+    commit: bool,
+    max_rows: Option<usize>,
+) -> Result<QueryResult, String> {
+    let begin_kw = if engine == "mssql" { "BEGIN TRANSACTION;" } else { "BEGIN;" };
+    let end_kw = if commit { "COMMIT;" } else { "ROLLBACK;" };
+    let body = statements
+        .into_iter()
+        .map(|s| s.trim().trim_end_matches(';').to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let wrapped = format!("{begin_kw}\n{body}\n{end_kw}");
+    run(&engine, &conn_str, &wrapped, max_rows.unwrap_or(1000)).await
+}
+
+/// Start an OpenSSH local port-forwarding tunnel (`ssh -N -L local_port:remote_host:remote_port`).
+#[tauri::command]
+pub async fn db_ssh_tunnel(
+    ssh_host: String,
+    ssh_port: Option<u16>,
+    ssh_user: String,
+    remote_host: String,
+    remote_port: u16,
+    local_port: u16,
+) -> Result<String, String> {
+    let port_arg = ssh_port.unwrap_or(22).to_string();
+    let forward = format!("{local_port}:{remote_host}:{remote_port}");
+    let target = if ssh_user.trim().is_empty() {
+        ssh_host.clone()
+    } else {
+        format!("{}@{}", ssh_user.trim(), ssh_host.trim())
+    };
+
+    std::process::Command::new("ssh")
+        .args(["-f", "-N", "-o", "ExitOnForwardFailure=yes", "-L", &forward, "-p", &port_arg, &target])
+        .spawn()
+        .map_err(|e| format!("Failed to launch ssh tunnel: {e}"))?;
+
+    Ok(format!("SSH tunnel forwarding localhost:{local_port} -> {remote_host}:{remote_port} via {target}"))
 }
 
 /// List tables, views, procedures and functions in the database.

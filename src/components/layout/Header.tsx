@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Search, Moon, Sun, Settings, Terminal, Info, Columns2, Clipboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/useAppStore";
+import { useProjectStore } from "@/stores/useProjectStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import { TOOLS } from "@/tools/registry";
 import { toast } from "@/components/ui/toast";
 import { getLogs, subscribeLogs } from "@/lib/logBus";
@@ -41,6 +43,10 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
   const setLogDock = useAppStore((s) => s.setLogDock);
   const splitToolId = useAppStore((s) => s.splitToolId);
   const setSplitTool = useAppStore((s) => s.setSplitTool);
+  const profiles = useProjectStore((s) => s.profiles);
+  const activeProjectId = useProjectStore((s) => s.activeId);
+  const setActiveProject = useProjectStore((s) => s.setActive);
+  const setActiveProfile = usePlatformStore((s) => s.setActiveProfile);
   const [aboutOpen, setAboutOpen] = useState(false);
 
   // Badge the button so a failure is visible even with the dock hidden.
@@ -92,6 +98,26 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
               ) : null;
             })}
           </select>
+          {profiles.length > 0 && (
+            <select
+              value={activeProjectId ?? ""}
+              onChange={(e) => {
+                const id = e.target.value || null;
+                setActiveProject(id);
+                const p = profiles.find((x) => x.id === id);
+                setActiveProfile(p ? { name: p.name, path: p.workspacePath } : null);
+                if (p) toast.success(`Switched context to ${p.name}`);
+              }}
+              className="h-7 max-w-[140px] rounded-md border border-border bg-secondary/40 px-2 text-[11px] text-foreground outline-none"
+              title="Switch active project context"
+              aria-label="Project context switcher"
+            >
+              <option value="">Context: None</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="ml-auto flex items-center gap-0.5">

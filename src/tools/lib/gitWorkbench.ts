@@ -90,10 +90,10 @@ export function parseGitStatus(raw: string): ParsedGitStatus {
 
     const conflicted = x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D");
 
-    if (x !== " " && x !== "?") {
+    if (!conflicted && x !== " " && x !== "?") {
       staged.push({ path, x, y, code: x, conflicted });
     }
-    if (y !== " " || x === "?") {
+    if (conflicted || y !== " " || x === "?") {
       unstaged.push({ path, x, y, code: x === "?" ? "??" : y, conflicted });
     }
   }
@@ -265,4 +265,212 @@ export function classifyDiffLine(line: string): DiffLineKind {
   if (line.startsWith("+")) return "add";
   if (line.startsWith("-")) return "del";
   return "ctx";
+}
+
+export interface GitReflogEntry {
+  hash: string;
+  selector: string;
+  action: string;
+  subject: string;
+  relDate: string;
+}
+
+export function parseGitReflog(raw: string): GitReflogEntry[] {
+  const out: GitReflogEntry[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split("\x1f");
+    if (parts.length >= 4) {
+      const [hash, selector, subject, relDate] = parts;
+      const actionMatch = subject.match(/^([^:]+):/);
+      out.push({
+        hash: hash.trim(),
+        selector: selector.trim(),
+        action: actionMatch ? actionMatch[1].trim() : "reflog",
+        subject: subject.trim(),
+        relDate: relDate.trim(),
+      });
+    }
+  }
+  return out;
+}
+
+export interface GitWorktree {
+  path: string;
+  head: string;
+  branch?: string;
+  bare?: boolean;
+  detached?: boolean;
+}
+
+export function parseGitWorktrees(raw: string): GitWorktree[] {
+  const out: GitWorktree[] = [];
+  let cur: Partial<GitWorktree> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (cur.path) out.push({ path: cur.path, head: cur.head ?? "", branch: cur.branch, bare: cur.bare, detached: cur.detached });
+      cur = {};
+      continue;
+    }
+    if (trimmed.startsWith("worktree ")) cur.path = trimmed.slice(9).trim();
+    else if (trimmed.startsWith("HEAD ")) cur.head = trimmed.slice(5).trim();
+    else if (trimmed.startsWith("branch ")) cur.branch = trimmed.slice(7).trim().replace(/^refs\/heads\//, "");
+    else if (trimmed === "bare") cur.bare = true;
+    else if (trimmed === "detached") cur.detached = true;
+  }
+  if (cur.path) out.push({ path: cur.path, head: cur.head ?? "", branch: cur.branch, bare: cur.bare, detached: cur.detached });
+  return out;
+}
+
+export interface GitBlameLine {
+  lineNumber: number;
+  commit: string;
+  author: string;
+  summary: string;
+  code: string;
+}
+
+export function parseGitBlame(raw: string): GitBlameLine[] {
+  const out: GitBlameLine[] = [];
+  const meta = new Map<string, { author: string; summary: string }>();
+  let curCommit = "";
+  let curLine = 0;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const hdr = line.match(/^([0-9a-f]{7,40})\s+\d+\s+(\d+)/);
+    if (hdr) {
+      curCommit = hdr[1].slice(0, 8);
+      curLine = Number(hdr[2]);
+      if (!meta.has(curCommit)) meta.set(curCommit, { author: "Unknown", summary: "" });
+      continue;
+    }
+    if (line.startsWith("author ") && curCommit) {
+      const m = meta.get(curCommit)!;
+      m.author = line.slice(7).trim();
+    } else if (line.startsWith("summary ") && curCommit) {
+      const m = meta.get(curCommit)!;
+      m.summary = line.slice(8).trim();
+    } else if (line.startsWith("\t") && curCommit) {
+      const m = meta.get(curCommit)!;
+      out.push({
+        lineNumber: curLine,
+        commit: curCommit,
+        author: m.author,
+        summary: m.summary,
+        code: line.slice(1),
+      });
+    }
+  }
+  return out;
+}
+
+export interface ConflictBlock {
+  index: number;
+  oursLabel: string;
+  theirsLabel: string;
+  ours: string;
+  theirs: string;
+  rawBlock: string;
+}
+
+export function parseConflictBlocks(raw: string): ConflictBlock[] {
+  const regex = /<<<<<<<([^\r\n]*)\r?\n([\s\S]*?)=======\r?\n([\s\S]*?)>>>>>>>([^\r\n]*)/g;
+  const blocks: ConflictBlock[] = [];
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = regex.exec(raw)) !== null) {
+    blocks.push({
+      index: idx++,
+      oursLabel: match[1].trim() || "Current",
+      theirsLabel: match[4].trim() || "Incoming",
+      ours: match[2].replace(/\r?\n$/, ""),
+      theirs: match[3].replace(/\r?\n$/, ""),
+      rawBlock: match[0],
+    });
+  }
+  return blocks;
+}
+
+export function resolveConflictBlock(raw: string, blockIndex: number, choice: "ours" | "theirs" | "both"): string {
+  const blocks = parseConflictBlocks(raw);
+  const target = blocks[blockIndex];
+  if (!target) return raw;
+  const replacement =
+    choice === "ours"
+      ? target.ours
+      : choice === "theirs"
+        ? target.theirs
+        : [target.ours, target.theirs].filter(Boolean).join("\n");
+  return raw.replace(target.rawBlock, replacement);
+}
+
+export interface DiffHunk {
+  index: number;
+  header: string;
+  lines: string[];
+  patchText: string;
+}
+
+export function splitDiffHunks(diff: string): DiffHunk[] {
+  const lines = diff.split(/\r?\n/);
+  const fileHeader: string[] = [];
+  const hunks: DiffHunk[] = [];
+  let currentLines: string[] | null = null;
+  let currentHeader = "";
+
+  for (const line of lines) {
+    if (line.startsWith("@@")) {
+      if (currentLines) {
+        hunks.push({
+          index: hunks.length,
+          header: currentHeader,
+          lines: currentLines,
+          patchText: [...fileHeader, ...currentLines].join("\n") + "\n",
+        });
+      }
+      currentHeader = line;
+      currentLines = [line];
+    } else if (currentLines) {
+      currentLines.push(line);
+    } else {
+      fileHeader.push(line);
+    }
+  }
+  if (currentLines) {
+    hunks.push({
+      index: hunks.length,
+      header: currentHeader,
+      lines: currentLines,
+      patchText: [...fileHeader, ...currentLines].join("\n") + "\n",
+    });
+  }
+  return hunks;
+}
+
+export interface SecretFinding {
+  rule: string;
+  line: string;
+}
+
+const SECRET_PATTERNS: { rule: string; re: RegExp }[] = [
+  { rule: "AWS Access Key", re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { rule: "GitHub Token", re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/ },
+  { rule: "Private Key", re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
+  { rule: "Stripe Secret Key", re: /\bsk_live_[0-9a-zA-Z]{16,}\b/ },
+  { rule: "Hardcoded Secret Assignment", re: /\b(?:api_key|secret_key|password|auth_token)\s*[:=]\s*["'][^"']{8,}["']/i },
+];
+
+export function scanDiffForSecrets(diff: string): SecretFinding[] {
+  const findings: SecretFinding[] = [];
+  for (const rawLine of diff.split(/\r?\n/)) {
+    if (!rawLine.startsWith("+") || rawLine.startsWith("+++")) continue;
+    const content = rawLine.slice(1);
+    for (const p of SECRET_PATTERNS) {
+      if (p.re.test(content)) {
+        findings.push({ rule: p.rule, line: content.trim().slice(0, 120) });
+      }
+    }
+  }
+  return findings;
 }

@@ -41,6 +41,19 @@ export interface DbConnection {
   isProduction?: boolean;
   /** disable execution of destructive statements for this connection */
   safeMode?: boolean;
+  /** hard read-only mode: only SELECT / WITH / SHOW / EXPLAIN / PRAGMA allowed */
+  readOnly?: boolean;
+  /** TLS mode for Postgres/MySQL (disable, prefer, require, verify-full) */
+  sslMode?: "disable" | "prefer" | "require" | "verify-full";
+  tlsCaCertPath?: string;
+  /** SQL Server auth method */
+  authMethod?: "sql" | "windows" | "entra_aad";
+  /** Optional SSH jump host config */
+  sshHost?: string;
+  sshPort?: number;
+  sshUser?: string;
+  /** Oracle: connect by Service Name or SID */
+  oracleMode?: "service" | "sid";
 }
 
 /** Result of running a query. All cell values arrive as strings (or null) — this is a viewer. */
@@ -77,10 +90,12 @@ export function buildConnString(conn: DbConnection, password: string): string {
   const pass = encodeURIComponent(password || "");
   const auth = user ? `${user}${pass ? `:${pass}` : ""}@` : "";
   if (conn.engine === "postgres") {
-    return `postgresql://${auth}${host}:${port}/${db}`;
+    const base = `postgresql://${auth}${host}:${port}/${db}`;
+    return conn.sslMode ? `${base}?sslmode=${conn.sslMode}` : base;
   }
   if (conn.engine === "mysql") {
-    return `mysql://${auth}${host}:${port}/${db}`;
+    const base = `mysql://${auth}${host}:${port}/${db}`;
+    return conn.sslMode ? `${base}?ssl-mode=${conn.sslMode}` : base;
   }
   if (conn.engine === "oracle") {
     // user/password@//host:port/service — parsed by the native layer.
@@ -93,7 +108,9 @@ export function buildConnString(conn: DbConnection, password: string): string {
     ? `Server=${host}${conn.port ? `,${conn.port}` : ""}`
     : `Server=tcp:${host},${port}`;
   const parts = [server, `Database=${db}`];
-  if (conn.integratedSecurity) {
+  if (conn.authMethod === "entra_aad" && password) {
+    parts.push(`AADToken=${password}`);
+  } else if (conn.integratedSecurity || conn.authMethod === "windows") {
     parts.push("IntegratedSecurity=SSPI");
   } else {
     parts.push(`User Id=${conn.user || ""}`, `Password=${password || ""}`);
