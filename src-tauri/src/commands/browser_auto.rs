@@ -1530,6 +1530,170 @@ pub async fn execute_flow_core(
                 extracted.insert(out_key.clone(), serde_json::Value::Array(matched));
                 Ok(format!("Captured {count} JSON network payload(s) into `{out_key}`"))
             }
+            "hover" => {
+                let lookup = js_lookup_snippet(&sel_resolved);
+                let js = format!(
+                    r#"(() => {{
+                      const el = {lookup};
+                      if (!el) throw new Error('Element not found for hover');
+                      el.scrollIntoView({{ block: 'center' }});
+                      for (const evt of ['mouseover', 'mouseenter', 'mousemove']) {{
+                        el.dispatchEvent(new MouseEvent(evt, {{ bubbles: true, cancelable: true, view: window }}));
+                      }}
+                      return true;
+                    }})()"#
+                );
+                let r = client.eval_json(&js).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                r.map(|_| format!("Hovered {sel_resolved}"))
+            }
+            "scroll_to" => {
+                let js = if !sel_resolved.trim().is_empty() {
+                    let lookup = js_lookup_snippet(&sel_resolved);
+                    format!("(() => {{ const el = {lookup}; if (!el) throw new Error('Element not found'); el.scrollIntoView({{ behavior: 'smooth', block: 'center' }}); return true; }})()")
+                } else if val_resolved.trim().eq_ignore_ascii_case("bottom") {
+                    "(() => { window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }); return true; })()".into()
+                } else if val_resolved.trim().eq_ignore_ascii_case("top") {
+                    "(() => { window.scrollTo({ top: 0, behavior: 'smooth' }); return true; })()".into()
+                } else {
+                    let px = val_resolved.trim().parse::<i64>().unwrap_or(600);
+                    format!("(() => {{ window.scrollBy({{ top: {px}, behavior: 'smooth' }}); return true; }})()")
+                };
+                let r = client.eval_json(&js).await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                r.map(|_| "Scrolled page".into())
+            }
+            "handle_dialog" => {
+                let accept = !val_resolved.trim().eq_ignore_ascii_case("dismiss");
+                let prompt_text = if accept && !val_resolved.trim().is_empty() && !val_resolved.trim().eq_ignore_ascii_case("accept") {
+                    Some(val_resolved.clone())
+                } else {
+                    None
+                };
+                let mut params = serde_json::json!({ "accept": accept });
+                if let Some(txt) = prompt_text {
+                    params["promptText"] = serde_json::Value::String(txt);
+                }
+                let _ = client.call("Page.handleJavaScriptDialog", params).await;
+                Ok(format!("Dialog handler ({})", if accept { "accept" } else { "dismiss" }))
+            }
+            "dismiss_popup" => {
+                let custom = if sel_resolved.trim().is_empty() {
+                    "[aria-label*='close' i], [aria-label*='dismiss' i], button.close, .modal-close, [data-dismiss='modal'], #onetrust-accept-btn-handler, button[id*='accept' i], button[class*='cookie' i]".to_string()
+                } else {
+                    sel_resolved.clone()
+                };
+                let sel_json = serde_json::to_string(&custom).unwrap_or_else(|_| "\"\"".into());
+                let js = format!(
+                    r#"(() => {{
+                      const list = Array.from(document.querySelectorAll({sel_json}));
+                      let clicked = 0;
+                      for (const el of list.slice(0, 5)) {{
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width > 0 && rect.height > 0) {{ el.click(); clicked++; }}
+                      }}
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', bubbles: true }}));
+                      return clicked;
+                    }})()"#
+                );
+                let r = client.eval_json(&js).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                r.map(|v| format!("Dismissed popup(s) (clicked {})", v.as_i64().unwrap_or(0)))
+            }
+            "switch_tab" => {
+                let port = ws_url
+                    .split("://")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .and_then(|host_port| host_port.rsplit(':').next())
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .unwrap_or(9222);
+                let tabs = query_cdp_tabs_on_port(port).await;
+                let needle = val_resolved.trim().to_lowercase();
+                let target_ws: Option<String> = tabs
+                    .into_iter()
+                    .find(|t| {
+                        if t.ws_url.is_empty() { return false; }
+                        if needle.is_empty() { return t.ws_url != ws_url; }
+                        t.title.to_lowercase().contains(&needle) || t.url.to_lowercase().contains(&needle)
+                    })
+                    .map(|t| t.ws_url);
+                if let Some(new_ws) = target_ws {
+                    client = CdpClient::connect(&new_ws).await?;
+                    let _ = client.call("Page.bringToFront", serde_json::json!({})).await;
+                    let _ = client.call("Page.enable", serde_json::json!({})).await;
+                    let _ = client.call("Runtime.enable", serde_json::json!({})).await;
+                    let _ = client.call("Network.enable", serde_json::json!({})).await;
+                    Ok(format!("Switched active tab to {new_ws}"))
+                } else {
+                    Err("No matching open tab/popup found".into())
+                }
+            }
+            "extract_images" => {
+                let target_sel = if sel_resolved.trim().is_empty() { "img" } else { sel_resolved.trim() };
+                let sel_json = serde_json::to_string(target_sel).unwrap_or_else(|_| "\"img\"".into());
+                let js = format!(
+                    r#"(() => Array.from(document.querySelectorAll({sel_json})).slice(0, 300).map(img => ({{
+                      src: img.currentSrc || img.src || img.getAttribute('data-src') || '',
+                      alt: (img.alt || '').trim(),
+                      width: img.naturalWidth || img.width || 0,
+                      height: img.naturalHeight || img.height || 0
+                    }})).filter(i => i.src))()"#
+                );
+                match client.eval_json(&js).await {
+                    Ok(v) => {
+                        let count = v.as_array().map(|a| a.len()).unwrap_or(0);
+                        extracted.insert(out_key.clone(), v);
+                        Ok(format!("Extracted {count} image(s) into `{out_key}`"))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "extract_links" => {
+                let target_sel = if sel_resolved.trim().is_empty() { "a[href]" } else { sel_resolved.trim() };
+                let sel_json = serde_json::to_string(target_sel).unwrap_or_else(|_| "\"a[href]\"".into());
+                let js = format!(
+                    r#"(() => Array.from(document.querySelectorAll({sel_json})).slice(0, 400).map(a => ({{
+                      label: (a.innerText || a.getAttribute('aria-label') || '').trim(),
+                      href: a.href || a.getAttribute('href') || ''
+                    }})).filter(l => l.href))()"#
+                );
+                match client.eval_json(&js).await {
+                    Ok(v) => {
+                        let count = v.as_array().map(|a| a.len()).unwrap_or(0);
+                        extracted.insert(out_key.clone(), v);
+                        Ok(format!("Extracted {count} link(s) into `{out_key}`"))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "extract_metadata" => {
+                let js = r#"(() => {
+                  const og = {};
+                  document.querySelectorAll('meta[property^="og:"], meta[name]').forEach(m => {
+                    const k = m.getAttribute('property') || m.getAttribute('name');
+                    const v = m.getAttribute('content');
+                    if (k && v) og[k] = v;
+                  });
+                  const jsonLd = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map(s => {
+                    try { return JSON.parse(s.textContent || '{}'); } catch { return s.textContent; }
+                  });
+                  return {
+                    title: document.title,
+                    url: location.href,
+                    canonical: document.querySelector('link[rel="canonical"]')?.href || '',
+                    meta: og,
+                    jsonLd
+                  };
+                })()"#;
+                match client.eval_json(js).await {
+                    Ok(v) => {
+                        extracted.insert(out_key.clone(), v);
+                        Ok(format!("Extracted page metadata into `{out_key}`"))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             other => Err(format!("Unsupported step kind: {other}")),
         };
 
@@ -2369,6 +2533,228 @@ pub async fn audit_webpage(
         findings,
         screenshot_b64,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveElementMatch {
+    pub selector: String,
+    pub tag: String,
+    pub text: String,
+    pub input_type: String,
+    pub href: String,
+    pub src: String,
+    pub placeholder: String,
+    pub rect: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedTable {
+    pub index: usize,
+    pub selector: String,
+    pub headers: Vec<String>,
+    pub rows: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedImage {
+    pub src: String,
+    pub alt: String,
+    pub width: u64,
+    pub height: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedLink {
+    pub label: String,
+    pub href: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedList {
+    pub index: usize,
+    pub selector: String,
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedPageData {
+    pub url: String,
+    pub title: String,
+    pub tables: Vec<ScannedTable>,
+    pub images: Vec<ScannedImage>,
+    pub links: Vec<ScannedLink>,
+    pub lists: Vec<ScannedList>,
+    pub headings: Vec<String>,
+    pub text_blocks: Vec<String>,
+    pub metadata: serde_json::Value,
+}
+
+#[tauri::command]
+pub async fn inspect_live_elements(
+    tab_ws_url: String,
+    query: String,
+    highlight: Option<bool>,
+) -> Result<Vec<LiveElementMatch>, String> {
+    let client = CdpClient::connect(&tab_ws_url).await?;
+    let _ = client.call("Runtime.enable", serde_json::json!({})).await;
+    let q_json = serde_json::to_string(query.trim()).unwrap_or_else(|_| "\"\"".into());
+    let do_hl = highlight.unwrap_or(true);
+
+    let js = format!(
+        r#"(() => {{
+          const q = {q_json};
+          const qLower = q.toLowerCase();
+          const makeSelector = (el) => {{
+            if (el.id) return '#' + CSS.escape(el.id);
+            const dt = el.getAttribute('data-testid');
+            if (dt) return `[data-testid="${{dt}}"]`;
+            const name = el.getAttribute('name');
+            if (name) return `${{el.tagName.toLowerCase()}}[name="${{name}}"]`;
+            const parts = [];
+            let cur = el;
+            while (cur && cur.nodeType === 1 && parts.length < 4) {{
+              let seg = cur.tagName.toLowerCase();
+              const cls = (typeof cur.className === 'string' ? cur.className : '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+              if (cls.length) seg += '.' + cls.map(c => CSS.escape(c)).join('.');
+              const parent = cur.parentElement;
+              if (parent) {{
+                const sibs = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
+                if (sibs.length > 1) seg += `:nth-of-type(${{sibs.indexOf(cur) + 1}})`;
+              }}
+              parts.unshift(seg);
+              cur = parent;
+            }}
+            return parts.join(' > ');
+          }};
+
+          let matched = [];
+          if (!q) {{
+            matched = Array.from(document.querySelectorAll('a, button, input, select, textarea, h1, h2, table, img')).slice(0, 40);
+          }} else if (q.startsWith('//')) {{
+            const snap = document.evaluate(q, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+            for (let i = 0; i < Math.min(40, snap.snapshotLength); i++) matched.push(snap.snapshotItem(i));
+          }} else {{
+            try {{
+              matched = Array.from(document.querySelectorAll(q)).slice(0, 40);
+            }} catch {{ matched = []; }}
+            if (matched.length === 0) {{
+              const all = Array.from(document.querySelectorAll('a, button, input, select, textarea, label, h1, h2, h3, p, span, div, li, td, th, img'));
+              matched = all.filter(el => {{
+                const txt = (el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('aria-label') || el.getAttribute('alt') || '').toLowerCase();
+                return txt.includes(qLower) || el.tagName.toLowerCase() === qLower;
+              }}).slice(0, 40);
+            }}
+          }}
+
+          if ({do_hl}) {{
+            document.querySelectorAll('[data-devhelper-hl]').forEach(el => {{
+              el.style.outline = '';
+              el.removeAttribute('data-devhelper-hl');
+            }});
+            matched.slice(0, 5).forEach((el, idx) => {{
+              if (el && el.style) {{
+                el.setAttribute('data-devhelper-hl', '1');
+                el.style.outline = idx === 0 ? '3px solid #22c55e' : '2px dashed #38bdf8';
+                if (idx === 0) el.scrollIntoView({{ block: 'center', behavior: 'smooth' }});
+              }}
+            }});
+          }}
+
+          return matched.filter(Boolean).map(el => {{
+            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : {{ width: 0, height: 0 }};
+            return {{
+              selector: makeSelector(el),
+              tag: (el.tagName || '').toLowerCase(),
+              text: (el.innerText || el.textContent || el.value || el.getAttribute?.('aria-label') || el.alt || '').trim().slice(0, 140),
+              inputType: el.getAttribute?.('type') || '',
+              href: el.href || el.getAttribute?.('href') || '',
+              src: el.currentSrc || el.src || '',
+              placeholder: el.getAttribute?.('placeholder') || '',
+              rect: `${{Math.round(r.width)}}x${{Math.round(r.height)}}`
+            }};
+          }});
+        }})()"#
+    );
+
+    let val = client.eval_json(&js).await?;
+    serde_json::from_value(val).map_err(|e| format!("Failed to parse element matches: {e}"))
+}
+
+#[tauri::command]
+pub async fn scan_page_data(tab_ws_url: String) -> Result<ScannedPageData, String> {
+    let client = CdpClient::connect(&tab_ws_url).await?;
+    let _ = client.call("Runtime.enable", serde_json::json!({})).await;
+
+    let js = r#"(() => {
+      const tables = Array.from(document.querySelectorAll('table')).slice(0, 20).map((tbl, index) => {
+        const rows = Array.from(tbl.querySelectorAll('tr'));
+        if (rows.length === 0) return { index, selector: `table:nth-of-type(${index + 1})`, headers: [], rows: [] };
+        const headers = Array.from(rows[0].querySelectorAll('th,td')).map((c, i) => (c.innerText || '').trim() || `col_${i + 1}`);
+        const parsedRows = rows.slice(1, 200).map(tr => {
+          const cells = Array.from(tr.querySelectorAll('td,th')).map(c => (c.innerText || '').trim());
+          const obj = {};
+          headers.forEach((h, i) => obj[h] = cells[i] ?? '');
+          return obj;
+        });
+        return { index, selector: tbl.id ? `#${tbl.id}` : `table:nth-of-type(${index + 1})`, headers, rows: parsedRows };
+      }).filter(t => t.headers.length > 0 || t.rows.length > 0);
+
+      const images = Array.from(document.querySelectorAll('img')).slice(0, 150).map(img => ({
+        src: img.currentSrc || img.src || img.getAttribute('data-src') || '',
+        alt: (img.alt || '').trim(),
+        width: Math.round(img.naturalWidth || img.width || 0),
+        height: Math.round(img.naturalHeight || img.height || 0),
+      })).filter(i => i.src);
+
+      const seenLinks = new Set();
+      const links = [];
+      for (const a of Array.from(document.querySelectorAll('a[href]'))) {
+        const href = a.href || '';
+        const label = (a.innerText || a.getAttribute('aria-label') || '').trim();
+        if (href && !seenLinks.has(href)) {
+          seenLinks.add(href);
+          links.push({ label: label || href, href });
+          if (links.length >= 200) break;
+        }
+      }
+
+      const lists = Array.from(document.querySelectorAll('ul, ol')).slice(0, 20).map((lst, index) => ({
+        index,
+        selector: lst.id ? `#${lst.id}` : `${lst.tagName.toLowerCase()}:nth-of-type(${index + 1})`,
+        items: Array.from(lst.querySelectorAll('li')).slice(0, 50).map(li => (li.innerText || '').trim()).filter(Boolean)
+      })).filter(l => l.items.length >= 2);
+
+      const headings = Array.from(document.querySelectorAll('h1, h2, h3')).slice(0, 60).map(h => (h.innerText || '').trim()).filter(Boolean);
+      const textBlocks = Array.from(document.querySelectorAll('p, article, blockquote')).slice(0, 80).map(p => (p.innerText || '').trim()).filter(t => t.length > 25);
+
+      const meta = {};
+      document.querySelectorAll('meta[property^="og:"], meta[name]').forEach(m => {
+        const k = m.getAttribute('property') || m.getAttribute('name');
+        const v = m.getAttribute('content');
+        if (k && v) meta[k] = v;
+      });
+
+      return {
+        url: location.href,
+        title: document.title,
+        tables,
+        images,
+        links,
+        lists,
+        headings,
+        textBlocks,
+        metadata: meta
+      };
+    })()"#;
+
+    let val = client.eval_json(js).await?;
+    serde_json::from_value(val).map_err(|e| format!("Failed to parse scanned page data: {e}"))
 }
 
 #[cfg(test)]

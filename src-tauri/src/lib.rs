@@ -205,6 +205,8 @@ pub fn run() {
             browser_auto::stop_automation_api_server,
             browser_auto::automation_api_status,
             browser_auto::audit_webpage,
+            browser_auto::inspect_live_elements,
+            browser_auto::scan_page_data,
             net_catcher::start_smtp_catcher,
             net_catcher::stop_smtp_catcher,
             net_catcher::smtp_catcher_status,

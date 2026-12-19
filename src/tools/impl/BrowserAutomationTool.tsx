@@ -33,6 +33,13 @@ import {
   Database,
   Navigation,
   Variable,
+  Search,
+  Table2,
+  Link2,
+  FileSpreadsheet,
+  FileText,
+  PanelRightOpen,
+  PanelRightClose,
 } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { NativeNotice } from "@/components/NativeNotice";
@@ -41,9 +48,13 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/CopyButton";
 import { AddToDebug } from "@/components/AddToDebug";
+import { ResizableSplitPane } from "@/components/ui/resizable-split";
+import { CustomBrowser } from "./CustomBrowser";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
+import { executeRequest } from "@/lib/http";
 import { invokeNative, isTauri } from "@/lib/platform";
+import { parseHtmlForBrowser } from "@/tools/lib/browserParser";
 import { useAppStore } from "@/stores/useAppStore";
 import { usePlatformStore } from "@/stores/usePlatformStore";
 import {
@@ -52,19 +63,24 @@ import {
   createEmptyStep,
   exportFlowToPlaywright,
   extractedToCsv,
+  extractedToMarkdown,
+  extractedToSql,
+  extractedToTsv,
   type AutomationFlow,
   type AutomationRunResult,
   type AutomationStep,
   type BackgroundServiceStatus,
   type CapturedNetworkCall,
   type DetectedBrowser,
+  type LiveElementMatch,
   type OpenBrowserTab,
   type OpenTabsDiscovery,
   type RecorderStatus,
+  type ScannedPageData,
   type StepKind,
 } from "@/tools/lib/browserAutomation";
 
-type RightTab = "response" | "logs" | "network" | "screenshot" | "history" | "playwright";
+type RightTab = "response" | "inspector" | "extractor" | "logs" | "network" | "screenshot" | "history" | "playwright";
 type LeftTab = "flows" | "automation";
 
 function makeBlankFlow(): AutomationFlow {
@@ -109,8 +125,12 @@ function stepVisualMeta(kind: StepKind) {
 }
 
 const ACTION_GROUPS: { title: string; kinds: StepKind[] }[] = [
-  { title: "Interact", kinds: ["click", "fill", "select", "press"] },
-  { title: "Extract & API", kinds: ["extract_text", "extract_table", "extract_list", "extract_attr", "capture_network"] },
+  { title: "Interact", kinds: ["click", "hover", "scroll_to", "fill", "select", "press"] },
+  { title: "Popups & Tabs", kinds: ["handle_dialog", "dismiss_popup", "switch_tab"] },
+  {
+    title: "Extract & API",
+    kinds: ["extract_text", "extract_table", "extract_list", "extract_images", "extract_links", "extract_metadata", "extract_attr", "capture_network"],
+  },
   { title: "Navigation & Logic", kinds: ["goto", "wait_for_selector", "wait", "eval_js"] },
 ];
 
@@ -147,6 +167,22 @@ export function BrowserAutomationTool() {
 
   const [newVarKey, setNewVarKey] = useState("");
   const [newVarVal, setNewVarVal] = useState("");
+
+  const [splitBrowserOpen, setSplitBrowserOpen] = useState(false);
+  const [elementQuery, setElementQuery] = useState("");
+  const [elementMatches, setElementMatches] = useState<LiveElementMatch[]>([]);
+  const [inspectingElements, setInspectingElements] = useState(false);
+  const [scannedData, setScannedData] = useState<ScannedPageData | null>(null);
+  const [scanningPage, setScanningPage] = useState(false);
+  const [selectedExtractKeys, setSelectedExtractKeys] = useState<Record<string, boolean>>({
+    tables: true,
+    images: true,
+    links: false,
+    lists: true,
+    headings: true,
+    textBlocks: false,
+    metadata: false,
+  });
 
   const refreshOpenTabs = useCallback(async (overridePath?: string) => {
     if (!isTauri()) return;
@@ -454,6 +490,119 @@ export function BrowserAutomationTool() {
     return map;
   }, [activeRun, flow.id]);
 
+  const addStepWithSelector = useCallback((kind: StepKind, selector: string, label?: string, value = "") => {
+    const next = createEmptyStep(kind);
+    next.selector = selector;
+    if (label) next.label = label;
+    if (value) next.value = value;
+    setFlow((prev) => ({ ...prev, steps: [...prev.steps, next] }));
+    setExpandedSteps((prev) => ({ ...prev, [next.id]: true }));
+    toast.success(`Added ${kind} step for ${selector || "page"}`);
+  }, []);
+
+  const inspectElementsNow = useCallback(async () => {
+    if (!isTauri() || !selectedTabWs) {
+      toast.error("Select an open debug browser tab first to inspect live elements.");
+      return;
+    }
+    setInspectingElements(true);
+    try {
+      const matches = await invokeNative<LiveElementMatch[]>("inspect_live_elements", {
+        tabWsUrl: selectedTabWs,
+        query: elementQuery,
+        highlight: true,
+      });
+      setElementMatches(matches);
+      if (matches.length === 0) toast.info("No matching elements found in active tab.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInspectingElements(false);
+    }
+  }, [selectedTabWs, elementQuery]);
+
+  const scanPageNow = useCallback(async () => {
+    setScanningPage(true);
+    try {
+      if (isTauri() && selectedTabWs) {
+        const res = await invokeNative<ScannedPageData>("scan_page_data", { tabWsUrl: selectedTabWs });
+        setScannedData(res);
+        toast.success(`Scanned ${res.tables.length} tables, ${res.images.length} images, ${res.links.length} links`);
+      } else {
+        const target = flow.startUrl.trim();
+        if (!target) {
+          toast.error("Enter a Start URL or select an open tab.");
+          return;
+        }
+        const httpRes = await executeRequest({ method: "GET", url: target, headers: {} });
+        if (!httpRes.ok) {
+          toast.error(`HTTP ${httpRes.status} while fetching ${target}`);
+          return;
+        }
+        const parsed = parseHtmlForBrowser(httpRes.body, target);
+        const tables = parsed.blocks
+          .filter((b): b is Extract<(typeof parsed.blocks)[number], { kind: "table" }> => b.kind === "table")
+          .map((t, index) => ({
+            index,
+            selector: `table:nth-of-type(${index + 1})`,
+            headers: t.headers,
+            rows: t.rows.map((r) => Object.fromEntries(t.headers.map((h, i) => [h, r[i] ?? ""]))),
+          }));
+        const lists = parsed.blocks
+          .filter((b): b is Extract<(typeof parsed.blocks)[number], { kind: "list" }> => b.kind === "list")
+          .map((l, index) => ({ index, selector: `ul:nth-of-type(${index + 1})`, items: l.items }));
+        const headings = parsed.blocks
+          .filter((b): b is Extract<(typeof parsed.blocks)[number], { kind: "heading" }> => b.kind === "heading")
+          .map((h) => h.text);
+        const textBlocks = parsed.blocks
+          .filter((b): b is Extract<(typeof parsed.blocks)[number], { kind: "paragraph" }> => b.kind === "paragraph")
+          .map((p) => p.text);
+        const res: ScannedPageData = {
+          url: parsed.url,
+          title: parsed.title,
+          tables,
+          images: parsed.images.map((im) => ({ src: im.src, alt: im.alt, width: 0, height: 0 })),
+          links: parsed.links,
+          lists,
+          headings,
+          textBlocks,
+          metadata: { description: parsed.description },
+        };
+        setScannedData(res);
+        toast.success(`Scanned ${res.tables.length} tables, ${res.images.length} images, ${res.links.length} links`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScanningPage(false);
+    }
+  }, [selectedTabWs, flow.startUrl]);
+
+  const selectedExtractedObject = useMemo(() => {
+    if (!scannedData) return {};
+    const out: Record<string, unknown> = {};
+    if (selectedExtractKeys.tables && scannedData.tables.length > 0) {
+      scannedData.tables.forEach((t, i) => {
+        out[`table_${i + 1}`] = t.rows;
+      });
+    }
+    if (selectedExtractKeys.images && scannedData.images.length > 0) out.images = scannedData.images;
+    if (selectedExtractKeys.links && scannedData.links.length > 0) out.links = scannedData.links;
+    if (selectedExtractKeys.lists && scannedData.lists.length > 0) out.lists = scannedData.lists.map((l) => l.items);
+    if (selectedExtractKeys.headings && scannedData.headings.length > 0) out.headings = scannedData.headings;
+    if (selectedExtractKeys.textBlocks && scannedData.textBlocks.length > 0) out.textBlocks = scannedData.textBlocks;
+    if (selectedExtractKeys.metadata) out.metadata = scannedData.metadata;
+    return out;
+  }, [scannedData, selectedExtractKeys]);
+
+  const downloadDataFile = (content: string, ext: string, mime: string, baseName: string) => {
+    const blob = new Blob([content], { type: mime });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${baseName.replace(/[^a-z0-9_-]+/gi, "_")}.${ext}`;
+    a.click();
+  };
+
   const playwrightCode = useMemo(() => exportFlowToPlaywright(flow), [flow]);
 
   const firstTableRows = useMemo(() => {
@@ -469,76 +618,8 @@ export function BrowserAutomationTool() {
     [activeRun],
   );
 
-  return (
-    <ToolShell
-      toolId="browser-automation"
-      title="Browser Automation Studio"
-      description="Visual 1-2-3 workflow studio: pick a browser tab, record or build steps, run & inspect JSON/table responses, and schedule background collectors."
-      requiresNative
-      fullBleed
-      actions={
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setLeftOpen((v) => !v)}
-            title={leftOpen ? "Hide Flow Library sidebar" : "Show Flow Library sidebar"}
-          >
-            {leftOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
-          </Button>
-
-          {recorder.active ? (
-            <>
-              <Button size="sm" variant={recorder.extractMode ? "default" : "outline"} onClick={() => void toggleExtractMode()}>
-                <Crosshair className="size-3.5" /> {recorder.extractMode ? "Pick Data ON" : "Pick Data"}
-              </Button>
-              <Button size="sm" variant="destructive" onClick={() => void stopRecorder()}>
-                <Square className="size-3.5" /> Stop
-              </Button>
-            </>
-          ) : (
-            <Button size="sm" variant="outline" onClick={() => void startRecorder()} disabled={!isTauri() || running}>
-              <Circle className="size-3 fill-rose-500 text-rose-500" />
-              {selectedTabWs ? "Record Selected Tab" : "Record Flow"}
-            </Button>
-          )}
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setFlow((f) => ({ ...f, headless: !f.headless }))}
-            title="Switch between silent background Headless mode and Visible browser window"
-          >
-            {flow.headless ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5 text-emerald-400" />}
-            {flow.headless ? "Headless" : "Visible"}
-          </Button>
-
-          <Button size="sm" variant="outline" onClick={() => void saveFlow()} disabled={!isTauri()}>
-            <Save className="size-3.5" /> Save
-          </Button>
-
-          <Button size="sm" onClick={() => void runFlowNow()} disabled={!isTauri() || running}>
-            <Play className="size-3.5" /> {running ? "Running…" : "Run Flow"}
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setAiDrawerPromptDraft(
-                activeRun
-                  ? `Review this browser automation output for "${flow.name}" (${activeRun.status}):\n\n${extractedJsonStr.slice(0, 4500)}`
-                  : `Suggest resilient selectors or improvements for "${flow.name}" (${flow.startUrl}):\n\n${JSON.stringify(flow.steps, null, 2)}`,
-              );
-              setContextualAiOpen(true);
-            }}
-          >
-            <Sparkles className="size-3.5 text-fuchsia-400" /> AI Assist
-          </Button>
-        </div>
-      }
-    >
-      <div className="flex h-full min-h-0 flex-col">
+  const studioBody = (
+    <div className="flex h-full min-h-0 flex-col">
         {!isTauri() && (
           <div className="p-3 pb-0">
             <NativeNotice what="Browser CDP recording, open-tab attachment & background execution" />
@@ -1211,6 +1292,8 @@ export function BrowserAutomationTool() {
               {(
                 [
                   ["response", "Response"],
+                  ["inspector", `Element Search (${elementMatches.length})`],
+                  ["extractor", "Smart Extract"],
                   ["logs", "Timeline"],
                   ["network", `API / XHR (${activeRun?.networkCalls.length ?? 0})`],
                   ["screenshot", "Screenshot"],
@@ -1253,22 +1336,78 @@ export function BrowserAutomationTool() {
                       {activeRun.changedFromPrev && <Badge variant="warning">New Changes</Badge>}
                       <span className="truncate font-mono text-[11px] text-muted-foreground">{activeRun.diffSummary}</span>
 
-                      <div className="ml-auto flex items-center gap-1">
+                      <div className="ml-auto flex flex-wrap items-center gap-1">
                         <CopyButton value={extractedJsonStr} size="sm" variant="ghost" />
                         <Button
                           size="sm"
                           variant="outline"
                           className="h-6 px-2 text-[11px]"
-                          onClick={() => {
-                            const csv = extractedToCsv(activeRun.extractedData);
-                            const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-                            const a = document.createElement("a");
-                            a.href = URL.createObjectURL(blob);
-                            a.download = `${activeRun.flowName.replace(/\s+/g, "_")}.csv`;
-                            a.click();
-                          }}
+                          onClick={() =>
+                            downloadDataFile(
+                              extractedToCsv(activeRun.extractedData),
+                              "csv",
+                              "text/csv;charset=utf-8",
+                              activeRun.flowName,
+                            )
+                          }
                         >
                           <Download className="size-3" /> CSV
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() =>
+                            downloadDataFile(
+                              extractedToTsv(activeRun.extractedData),
+                              "tsv",
+                              "text/tab-separated-values;charset=utf-8",
+                              activeRun.flowName,
+                            )
+                          }
+                        >
+                          TSV
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() =>
+                            downloadDataFile(
+                              extractedToMarkdown(activeRun.extractedData),
+                              "md",
+                              "text/markdown;charset=utf-8",
+                              activeRun.flowName,
+                            )
+                          }
+                        >
+                          MD
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() =>
+                            downloadDataFile(
+                              extractedToSql(activeRun.extractedData),
+                              "sql",
+                              "text/sql;charset=utf-8",
+                              activeRun.flowName,
+                            )
+                          }
+                        >
+                          SQL
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => {
+                            dispatchHandoff({ kind: "sql-schema", ddl: extractedToSql(activeRun.extractedData), sourceName: activeRun.flowName });
+                            openTool("sql-studio");
+                          }}
+                        >
+                          SQL Studio
                         </Button>
                         <AddToDebug
                           label="Debug"
@@ -1455,6 +1594,250 @@ export function BrowserAutomationTool() {
               </div>
             )}
 
+            {rightTab === "inspector" && (
+              <div className="flex min-h-0 flex-1 flex-col p-3 gap-2.5 text-xs">
+                <form
+                  className="flex items-center gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void inspectElementsNow();
+                  }}
+                >
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+                    <Input
+                      value={elementQuery}
+                      onChange={(e) => setElementQuery(e.target.value)}
+                      placeholder="Search live tab by text, CSS (.btn), or XPath (//button)..."
+                      className="h-8 pl-8 font-mono text-xs"
+                    />
+                  </div>
+                  <Button size="sm" type="submit" disabled={inspectingElements || !selectedTabWs}>
+                    {inspectingElements ? "Searching..." : "Find & Highlight"}
+                  </Button>
+                </form>
+                {!selectedTabWs && (
+                  <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                    Select an open debug browser tab in step <strong>2. Tab / URL</strong> (or click <strong>Open Debug Tab</strong>) to search and highlight live DOM elements.
+                  </div>
+                )}
+                <div className="min-h-0 flex-1 overflow-y-auto space-y-1.5">
+                  {elementMatches.map((el, i) => (
+                    <div key={`${el.selector}-${i}`} className="rounded-lg border border-border/70 bg-card/60 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Badge variant="outline" className="font-mono text-[10px]">&lt;{el.tag}&gt;</Badge>
+                          <span className="truncate font-mono text-[11px] text-primary">{el.selector}</span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{el.rect}</span>
+                      </div>
+                      {(el.text || el.placeholder || el.href || el.src) && (
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {el.text || el.placeholder || el.href || el.src}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addStepWithSelector("click", el.selector, `Click ${el.tag}`)}>
+                          + Click
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addStepWithSelector("hover", el.selector, `Hover ${el.tag}`)}>
+                          + Hover
+                        </Button>
+                        {(el.tag === "input" || el.tag === "textarea") && (
+                          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addStepWithSelector("fill", el.selector, `Fill ${el.placeholder || el.tag}`)}>
+                            + Fill
+                          </Button>
+                        )}
+                        <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addStepWithSelector("extract_text", el.selector, `Extract ${el.tag}`)}>
+                          + Text
+                        </Button>
+                        {el.tag === "img" && (
+                          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addStepWithSelector("extract_images", el.selector, "Extract Images")}>
+                            + Image
+                          </Button>
+                        )}
+                        {el.tag === "table" && (
+                          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addStepWithSelector("extract_table", el.selector, "Extract Table")}>
+                            + Table
+                          </Button>
+                        )}
+                        {el.tag === "a" && (
+                          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addStepWithSelector("extract_links", el.selector, "Extract Links")}>
+                            + Links
+                          </Button>
+                        )}
+                        <CopyButton value={el.selector} size="sm" variant="ghost" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {rightTab === "extractor" && (
+              <div className="flex min-h-0 flex-1 flex-col p-3 gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/50 p-2.5">
+                  <div>
+                    <div className="font-semibold">1-Click Smart Page Extractor</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {selectedTabWs ? "Scanning active open CDP tab" : `Scanning URL: ${flow.startUrl || "none"}`}
+                    </div>
+                  </div>
+                  <Button size="sm" onClick={() => void scanPageNow()} disabled={scanningPage}>
+                    <RefreshCw className={cn("size-3.5", scanningPage && "animate-spin")} />
+                    {scanningPage ? "Scanning..." : "Scan Page Now"}
+                  </Button>
+                </div>
+
+                {scannedData ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-card/30 p-2">
+                      {(
+                        [
+                          ["tables", `Tables (${scannedData.tables.length})`, Table2],
+                          ["images", `Images (${scannedData.images.length})`, ImageIcon],
+                          ["links", `Links (${scannedData.links.length})`, Link2],
+                          ["lists", `Lists (${scannedData.lists.length})`, FileText],
+                          ["headings", `Headings (${scannedData.headings.length})`, FileText],
+                          ["textBlocks", `Text (${scannedData.textBlocks.length})`, FileText],
+                          ["metadata", "Metadata", Database],
+                        ] as const
+                      ).map(([key, label, Icon]) => (
+                        <label key={key} className="flex cursor-pointer items-center gap-1.5 rounded border border-border/60 bg-background/60 px-2 py-1 text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedExtractKeys[key])}
+                            onChange={(e) => setSelectedExtractKeys((prev) => ({ ...prev, [key]: e.target.checked }))}
+                          />
+                          <Icon className="size-3 text-primary" />
+                          <span>{label}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() =>
+                          downloadDataFile(
+                            JSON.stringify(selectedExtractedObject, null, 2),
+                            "json",
+                            "application/json",
+                            scannedData.title || "page_data",
+                          )
+                        }
+                      >
+                        <Download className="size-3" /> JSON
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() =>
+                          downloadDataFile(
+                            extractedToCsv(selectedExtractedObject),
+                            "csv",
+                            "text/csv;charset=utf-8",
+                            scannedData.title || "page_data",
+                          )
+                        }
+                      >
+                        <FileSpreadsheet className="size-3" /> CSV
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() =>
+                          downloadDataFile(
+                            extractedToTsv(selectedExtractedObject),
+                            "tsv",
+                            "text/tab-separated-values;charset=utf-8",
+                            scannedData.title || "page_data",
+                          )
+                        }
+                      >
+                        TSV / Excel
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() =>
+                          downloadDataFile(
+                            extractedToMarkdown(selectedExtractedObject),
+                            "md",
+                            "text/markdown;charset=utf-8",
+                            scannedData.title || "page_data",
+                          )
+                        }
+                      >
+                        Markdown
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() =>
+                          downloadDataFile(
+                            extractedToSql(selectedExtractedObject),
+                            "sql",
+                            "text/sql;charset=utf-8",
+                            scannedData.title || "page_data",
+                          )
+                        }
+                      >
+                        SQL
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="ml-auto h-7 text-[11px]"
+                        onClick={() => {
+                          dispatchHandoff({
+                            kind: "sql-schema",
+                            ddl: extractedToSql(selectedExtractedObject),
+                            sourceName: scannedData.title,
+                          });
+                          openTool("sql-studio");
+                        }}
+                      >
+                        Send SQL to SQL Studio
+                      </Button>
+                    </div>
+
+                    {selectedExtractKeys.images && scannedData.images.length > 0 && (
+                      <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto rounded-lg border border-border/60 p-2 sm:grid-cols-6">
+                        {scannedData.images.slice(0, 24).map((im, idx) => (
+                          <a
+                            key={idx}
+                            href={im.src}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="group relative overflow-hidden rounded border border-border/50 bg-muted/30"
+                            title={im.alt || im.src}
+                          >
+                            <img src={im.src} alt={im.alt} className="h-14 w-full object-cover" loading="lazy" />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+
+                    <pre className="min-h-0 flex-1 overflow-auto rounded-lg border border-border/60 bg-card/40 p-3 font-mono text-[11px]">
+                      {JSON.stringify(selectedExtractedObject, null, 2)}
+                    </pre>
+                  </>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
+                    <Database className="size-7 opacity-30" />
+                    <p>Click <strong>Scan Page Now</strong> to detect all tables, images, links, lists, and text blocks on any page and export them in JSON, CSV, TSV, Markdown, or SQL.</p>
+                  </div>
+                )}
+              </div>
+            )}
+
             {rightTab === "playwright" && (
               <div className="flex min-h-0 flex-1 flex-col p-3 gap-2">
                 <div className="flex items-center justify-between text-xs">
@@ -1487,6 +1870,104 @@ export function BrowserAutomationTool() {
           </section>
         </div>
       </div>
+  );
+
+  return (
+    <ToolShell
+      toolId="browser-automation"
+      title="Browser Automation Studio"
+      description="Visual 1-2-3 workflow studio: pick a browser tab, record or build steps, run & inspect JSON/table responses, and schedule background collectors."
+      requiresNative
+      fullBleed
+      actions={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setLeftOpen((v) => !v)}
+            title={leftOpen ? "Hide Flow Library sidebar" : "Show Flow Library sidebar"}
+          >
+            {leftOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
+          </Button>
+
+          {recorder.active ? (
+            <>
+              <Button size="sm" variant={recorder.extractMode ? "default" : "outline"} onClick={() => void toggleExtractMode()}>
+                <Crosshair className="size-3.5" /> {recorder.extractMode ? "Pick Data ON" : "Pick Data"}
+              </Button>
+              <Button size="sm" variant="destructive" onClick={() => void stopRecorder()}>
+                <Square className="size-3.5" /> Stop
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" variant="outline" onClick={() => void startRecorder()} disabled={!isTauri() || running}>
+              <Circle className="size-3 fill-rose-500 text-rose-500" />
+              {selectedTabWs ? "Record Selected Tab" : "Record Flow"}
+            </Button>
+          )}
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setFlow((f) => ({ ...f, headless: !f.headless }))}
+            title="Switch between silent background Headless mode and Visible browser window"
+          >
+            {flow.headless ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5 text-emerald-400" />}
+            {flow.headless ? "Headless" : "Visible"}
+          </Button>
+
+          <Button size="sm" variant="outline" onClick={() => void saveFlow()} disabled={!isTauri()}>
+            <Save className="size-3.5" /> Save
+          </Button>
+
+          <Button size="sm" onClick={() => void runFlowNow()} disabled={!isTauri() || running}>
+            <Play className="size-3.5" /> {running ? "Running…" : "Run Flow"}
+          </Button>
+
+          <Button
+            size="sm"
+            variant={splitBrowserOpen ? "default" : "outline"}
+            onClick={() => setSplitBrowserOpen((v) => !v)}
+            title="Toggle split-screen in-app WebBrowser"
+          >
+            {splitBrowserOpen ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
+            WebBrowser
+          </Button>
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setAiDrawerPromptDraft(
+                activeRun
+                  ? `Review this browser automation output for "${flow.name}" (${activeRun.status}):\n\n${extractedJsonStr.slice(0, 4500)}`
+                  : `Suggest resilient selectors or improvements for "${flow.name}" (${flow.startUrl}):\n\n${JSON.stringify(flow.steps, null, 2)}`,
+              );
+              setContextualAiOpen(true);
+            }}
+          >
+            <Sparkles className="size-3.5 text-fuchsia-400" /> AI Assist
+          </Button>
+        </div>
+      }
+    >
+      {splitBrowserOpen ? (
+        <ResizableSplitPane
+          initialLeftPct={58}
+          minPct={30}
+          maxPct={78}
+          left={studioBody}
+          right={
+            <CustomBrowser
+              initialUrl={flow.startUrl || "https://example.com/"}
+              embedded
+              onClose={() => setSplitBrowserOpen(false)}
+            />
+          }
+        />
+      ) : (
+        studioBody
+      )}
     </ToolShell>
   );
 }

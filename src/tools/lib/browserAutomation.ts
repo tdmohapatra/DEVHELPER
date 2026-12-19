@@ -3,13 +3,21 @@ export type StepKind =
   | "wait"
   | "wait_for_selector"
   | "click"
+  | "hover"
+  | "scroll_to"
   | "fill"
   | "select"
   | "press"
+  | "handle_dialog"
+  | "dismiss_popup"
+  | "switch_tab"
   | "extract_text"
   | "extract_attr"
   | "extract_list"
   | "extract_table"
+  | "extract_images"
+  | "extract_links"
+  | "extract_metadata"
   | "eval_js"
   | "capture_network";
 
@@ -111,18 +119,74 @@ export interface BackgroundServiceStatus {
   detail: string;
 }
 
+export interface LiveElementMatch {
+  selector: string;
+  tag: string;
+  text: string;
+  inputType: string;
+  href: string;
+  src: string;
+  placeholder: string;
+  rect: string;
+}
+
+export interface ScannedTable {
+  index: number;
+  selector: string;
+  headers: string[];
+  rows: Record<string, string>[];
+}
+
+export interface ScannedImage {
+  src: string;
+  alt: string;
+  width: number;
+  height: number;
+}
+
+export interface ScannedLink {
+  label: string;
+  href: string;
+}
+
+export interface ScannedList {
+  index: number;
+  selector: string;
+  items: string[];
+}
+
+export interface ScannedPageData {
+  url: string;
+  title: string;
+  tables: ScannedTable[];
+  images: ScannedImage[];
+  links: ScannedLink[];
+  lists: ScannedList[];
+  headings: string[];
+  textBlocks: string[];
+  metadata: Record<string, unknown>;
+}
+
 export const STEP_KINDS: { kind: StepKind; label: string; hint: string; needsSelector: boolean; needsValue: boolean; hasOutput: boolean }[] = [
   { kind: "goto", label: "Navigate URL", hint: "Open a URL inside the active tab", needsSelector: false, needsValue: true, hasOutput: false },
   { kind: "wait", label: "Wait (ms)", hint: "Pause execution for milliseconds", needsSelector: false, needsValue: true, hasOutput: false },
   { kind: "wait_for_selector", label: "Wait for Selector", hint: "Wait until CSS or text= selector appears", needsSelector: true, needsValue: false, hasOutput: false },
   { kind: "click", label: "Click Element", hint: "Click button, link, or tab (CSS / text=)", needsSelector: true, needsValue: false, hasOutput: false },
+  { kind: "hover", label: "Hover Element", hint: "Trigger hover menus or tooltips on element", needsSelector: true, needsValue: false, hasOutput: false },
+  { kind: "scroll_to", label: "Scroll Page / Element", hint: "Scroll to selector, 'bottom', 'top', or pixel offset", needsSelector: true, needsValue: true, hasOutput: false },
   { kind: "fill", label: "Fill Input", hint: "Type text or {{vault:secret_name}} into input", needsSelector: true, needsValue: true, hasOutput: false },
   { kind: "select", label: "Select Option", hint: "Choose dropdown <select> value", needsSelector: true, needsValue: true, hasOutput: false },
   { kind: "press", label: "Press Key", hint: "Send Enter / Tab / Escape key event", needsSelector: true, needsValue: true, hasOutput: false },
+  { kind: "handle_dialog", label: "Handle Popup Dialog", hint: "Accept, dismiss, or reply to alert/confirm/prompt", needsSelector: false, needsValue: true, hasOutput: false },
+  { kind: "dismiss_popup", label: "Dismiss Modal / Cookie", hint: "Close cookie banners, overlays, or modals", needsSelector: true, needsValue: false, hasOutput: false },
+  { kind: "switch_tab", label: "Switch Tab / Popup", hint: "Switch to popup window or tab matching title/URL", needsSelector: false, needsValue: true, hasOutput: false },
   { kind: "extract_text", label: "Extract Text", hint: "Capture innerText into response JSON", needsSelector: true, needsValue: false, hasOutput: true },
   { kind: "extract_attr", label: "Extract Attribute", hint: "Capture href/src/data-* attribute", needsSelector: true, needsValue: false, hasOutput: true },
   { kind: "extract_list", label: "Extract List", hint: "Collect innerText of all matching elements", needsSelector: true, needsValue: false, hasOutput: true },
   { kind: "extract_table", label: "Extract HTML Table", hint: "Convert <table> rows into structured JSON array", needsSelector: true, needsValue: false, hasOutput: true },
+  { kind: "extract_images", label: "Extract Images", hint: "Collect src, alt & dimensions of <img> elements", needsSelector: true, needsValue: false, hasOutput: true },
+  { kind: "extract_links", label: "Extract Links", hint: "Collect label & href of <a> links", needsSelector: true, needsValue: false, hasOutput: true },
+  { kind: "extract_metadata", label: "Extract Page Metadata", hint: "Collect title, OpenGraph, meta tags & JSON-LD", needsSelector: false, needsValue: false, hasOutput: true },
   { kind: "capture_network", label: "Capture XHR/JSON", hint: "Filter intercepted XHR/fetch JSON responses", needsSelector: false, needsValue: true, hasOutput: true },
   { kind: "eval_js", label: "Evaluate JS", hint: "Run custom JS expression and return JSON", needsSelector: false, needsValue: true, hasOutput: true },
 ];
@@ -230,6 +294,16 @@ export function exportFlowToPlaywright(flow: AutomationFlow): string {
       case "click":
         lines.push(`  await page.locator(${sel}).first().click();`);
         break;
+      case "hover":
+        lines.push(`  await page.locator(${sel}).first().hover();`);
+        break;
+      case "scroll_to":
+        lines.push(
+          step.selector
+            ? `  await page.locator(${sel}).first().scrollIntoViewIfNeeded();`
+            : `  await page.evaluate(() => window.scrollTo(0, ${step.value === "bottom" ? "document.body.scrollHeight" : Number(step.value) || 0}));`,
+        );
+        break;
       case "fill":
         lines.push(`  await page.locator(${sel}).first().fill(${val});`);
         break;
@@ -239,6 +313,15 @@ export function exportFlowToPlaywright(flow: AutomationFlow): string {
       case "press":
         lines.push(`  await page.locator(${sel || "'body'"}).first().press(${val || "'Enter'"});`);
         break;
+      case "handle_dialog":
+        lines.push(`  page.once('dialog', d => ${step.value === "dismiss" ? "d.dismiss()" : `d.accept(${val})`});`);
+        break;
+      case "dismiss_popup":
+        lines.push(`  await page.keyboard.press('Escape');`);
+        break;
+      case "switch_tab":
+        lines.push(`  // Switch to popup/tab matching ${val}`);
+        break;
       case "extract_text":
         lines.push(`  extracted[${outKey}] = (await page.locator(${sel}).first().innerText()).trim();`);
         break;
@@ -247,6 +330,15 @@ export function exportFlowToPlaywright(flow: AutomationFlow): string {
         break;
       case "extract_list":
         lines.push(`  extracted[${outKey}] = await page.locator(${sel}).allInnerTexts();`);
+        break;
+      case "extract_images":
+        lines.push(`  extracted[${outKey}] = await page.locator(${sel || "'img'"}).evaluateAll(imgs => imgs.map(i => ({ src: i.src, alt: i.alt })));`);
+        break;
+      case "extract_links":
+        lines.push(`  extracted[${outKey}] = await page.locator(${sel || "'a[href]'"}).evaluateAll(links => links.map(a => ({ label: a.innerText.trim(), href: a.href })));`);
+        break;
+      case "extract_metadata":
+        lines.push(`  extracted[${outKey}] = await page.evaluate(() => ({ title: document.title, url: location.href }));`);
         break;
       case "extract_table":
         lines.push(
@@ -302,4 +394,61 @@ export function extractedToCsv(extracted: Record<string, unknown>): string {
     "key,value",
     ...entries.map(([k, v]) => `"${k}","${String(typeof v === "string" ? v : JSON.stringify(v)).replace(/"/g, '""')}"`),
   ].join("\n");
+}
+
+/** Convert extracted data into Tab-Separated Values (Excel-ready). */
+export function extractedToTsv(extracted: Record<string, unknown>): string {
+  const csv = extractedToCsv(extracted);
+  return csv.replace(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/g, "\t");
+}
+
+/** Convert extracted data into clean Markdown tables/sections. */
+export function extractedToMarkdown(extracted: Record<string, unknown>): string {
+  const sections: string[] = [];
+  for (const [key, val] of Object.entries(extracted)) {
+    sections.push(`## ${key}`);
+    if (Array.isArray(val) && val.length > 0 && typeof val[0] === "object" && val[0] !== null) {
+      const cols = Object.keys(val[0] as Record<string, unknown>);
+      sections.push(`| ${cols.join(" | ")} |`);
+      sections.push(`| ${cols.map(() => "---").join(" | ")} |`);
+      for (const row of val as Record<string, unknown>[]) {
+        sections.push(`| ${cols.map((c) => String(row[c] ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`);
+      }
+    } else if (Array.isArray(val)) {
+      sections.push(val.map((item) => `- ${typeof item === "string" ? item : JSON.stringify(item)}`).join("\n"));
+    } else if (typeof val === "object" && val !== null) {
+      sections.push(`\`\`\`json\n${JSON.stringify(val, null, 2)}\n\`\`\``);
+    } else {
+      sections.push(String(val ?? ""));
+    }
+  }
+  return sections.join("\n\n");
+}
+
+/** Convert the first extracted object array into SQL INSERT statements. */
+export function extractedToSql(extracted: Record<string, unknown>, tableName = "scraped_data"): string {
+  const firstArray = Object.values(extracted).find(
+    (v) => Array.isArray(v) && v.length > 0 && typeof v[0] === "object" && v[0] !== null,
+  ) as Record<string, unknown>[] | undefined;
+  if (!firstArray) {
+    return `-- No tabular array found; inserting key/value rows\n` +
+      Object.entries(extracted)
+        .map(([k, v]) => `INSERT INTO ${tableName} (key, value) VALUES ('${k.replace(/'/g, "''")}', '${JSON.stringify(v).replace(/'/g, "''")}');`)
+        .join("\n");
+  }
+  const cols = Object.keys(firstArray[0]);
+  const safeCols = cols.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ");
+  return firstArray
+    .map((row) => {
+      const vals = cols
+        .map((c) => {
+          const v = row[c];
+          if (v === null || v === undefined) return "NULL";
+          if (typeof v === "number") return String(v);
+          return `'${String(v).replace(/'/g, "''")}'`;
+        })
+        .join(", ");
+      return `INSERT INTO ${tableName} (${safeCols}) VALUES (${vals});`;
+    })
+    .join("\n");
 }
