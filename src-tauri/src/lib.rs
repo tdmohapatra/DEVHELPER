@@ -1,7 +1,7 @@
 mod commands;
 
 use commands::{
-    browser_auto, credentials, db, devtools, docker, files, mcp_rag, media, mock_server, mssql,
+    agent_engine, browser_auto, credentials, db, devtools, docker, files, mcp_rag, media, mock_server, mssql,
     net_catcher, network, nginx, ports, process, proxy_otlp, redis, security, ssh, sysprobe,
     system, terminal, toolchain, workspace, ws,
 };
@@ -43,6 +43,7 @@ pub fn run() {
         // Local HTTP Traffic Proxy & OTLP Telemetry Collector.
         .manage(proxy_otlp::ProxyOtlpState::default())
         // Browser Automation & Background Collector Engine.
+        .manage(agent_engine::AgentEngineState::default())
         .manage(browser_auto::BrowserAutoState::default())
         // Local SMTP Catcher & Raw TCP Workbench.
         .manage(net_catcher::NetCatcherState::default())
@@ -207,6 +208,13 @@ pub fn run() {
             browser_auto::audit_webpage,
             browser_auto::inspect_live_elements,
             browser_auto::scan_page_data,
+            agent_engine::validate_agent_action,
+            agent_engine::record_agent_audit,
+            agent_engine::list_agent_audit,
+            agent_engine::clear_agent_audit,
+            agent_engine::listen_voice_command,
+            agent_engine::stop_voice_command,
+            agent_engine::speak_response,
             net_catcher::start_smtp_catcher,
             net_catcher::stop_smtp_catcher,
             net_catcher::smtp_catcher_status,
@@ -224,6 +232,7 @@ pub fn run() {
             net_catcher::list_webhook_captures,
             net_catcher::clear_webhook_captures,
             mcp_rag::rag_index_workspace,
+            mcp_rag::rag_index_star_chunks,
             mcp_rag::rag_query_workspace,
             mcp_rag::rag_index_stats,
             mcp_rag::rag_clear_index,

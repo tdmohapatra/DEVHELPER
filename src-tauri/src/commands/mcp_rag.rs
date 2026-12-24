@@ -258,6 +258,39 @@ pub fn rag_query_internal(app: &AppHandle, query: &str, top_k: usize) -> Result<
     Ok(scored)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StarRagChunkInput {
+    pub id: String,
+    pub content: String,
+}
+
+#[tauri::command]
+pub fn rag_index_star_chunks(app: AppHandle, chunks: Vec<StarRagChunkInput>) -> Result<RagIndexStats, String> {
+    let mut conn = open_rag_db(&app)?;
+    let ts = now_ms() as i64;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM rag_chunks WHERE root_path = 'star://tools'", [])
+        .map_err(|e| e.to_string())?;
+    let mut count = 0usize;
+    for ch in chunks {
+        let p = format!("star://tools/{}", ch.id);
+        tx.execute(
+            "INSERT INTO rag_chunks (root_path, path, rel_path, start_line, end_line, content, indexed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params!["star://tools", p, ch.id, 1i64, 1i64, ch.content, ts],
+        )
+        .map_err(|e| e.to_string())?;
+        count += 1;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(RagIndexStats {
+        chunk_count: count,
+        file_count: count,
+        root_path: "star://tools".into(),
+        indexed_at: ts as u64,
+    })
+}
+
 #[tauri::command]
 pub fn rag_query_workspace(app: AppHandle, query: String, top_k: Option<usize>) -> Result<Vec<RagSearchHit>, String> {
     rag_query_internal(&app, &query, top_k.unwrap_or(8))

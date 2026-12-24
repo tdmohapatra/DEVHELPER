@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { AboutModal } from "@/components/AboutModal";
 import { useAppStore, type AccentColor, type CodeFontSize, type DensityMode, type ThemePreset } from "@/stores/useAppStore";
-import { useAiStore, type AiProvider } from "@/stores/useAiStore";
+import { useAiStore, type AiProvider, type SttProvider } from "@/stores/useAiStore";
 import { useVisualStore } from "@/stores/useVisualStore";
 import { useSoundStore, playSound } from "@/lib/sound";
 import { isTauri } from "@/lib/platform";
@@ -379,6 +379,66 @@ export function Settings() {
             <Button size="sm" variant="outline" onClick={testAi} disabled={testing || !ai.isConfigured()}>{testing ? "Testing…" : "Test connection"}</Button>
             <Badge variant={ai.isConfigured() ? "success" : "secondary"}>{ai.isConfigured() ? "configured" : "not configured"}</Badge>
             {ai.provider !== "ollama" && <span className="text-xs text-muted-foreground">⚠ Cloud providers send prompt data to an external API.</span>}
+          </div>
+
+          <div className="mt-3 space-y-2.5 border-t border-border/60 pt-3">
+            <div className="text-xs font-semibold text-foreground">Speech-to-Text (STT) API for STAR</div>
+            <p className="text-[11px] text-muted-foreground">
+              Use built-in offline Windows/Browser speech recognition by default, or configure a Whisper-compatible STT API.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  ["native", "Native / Offline"],
+                  ["openai_whisper", "OpenAI Whisper"],
+                  ["groq_whisper", "Groq Whisper"],
+                  ["custom_stt", "Custom STT API"],
+                ] as [SttProvider, string][]
+              ).map(([id, label]) => (
+                <Button
+                  key={id}
+                  size="sm"
+                  variant={ai.sttProvider === id ? "default" : "outline"}
+                  onClick={() => {
+                    if (id === "openai_whisper") {
+                      ai.set({ sttProvider: id, sttBaseUrl: "https://api.openai.com/v1/audio/transcriptions", sttModel: "whisper-1" });
+                    } else if (id === "groq_whisper") {
+                      ai.set({ sttProvider: id, sttBaseUrl: "https://api.groq.com/openai/v1/audio/transcriptions", sttModel: "whisper-large-v3-turbo" });
+                    } else {
+                      ai.set({ sttProvider: id });
+                    }
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            {ai.sttProvider !== "native" && (
+              <div className="grid grid-cols-2 gap-2">
+                <Labeled label="STT Endpoint URL" full>
+                  <Input
+                    value={ai.sttBaseUrl}
+                    placeholder="https://api.openai.com/v1/audio/transcriptions"
+                    onChange={(e) => ai.set({ sttBaseUrl: e.target.value })}
+                  />
+                </Labeled>
+                <Labeled label="STT Model">
+                  <Input
+                    value={ai.sttModel}
+                    placeholder="whisper-1"
+                    onChange={(e) => ai.set({ sttModel: e.target.value })}
+                  />
+                </Labeled>
+                <Labeled label="STT API Key">
+                  <Input
+                    type="password"
+                    value={ai.sttKey}
+                    placeholder="sk-..."
+                    onChange={(e) => void ai.setSttKey(e.target.value)}
+                  />
+                </Labeled>
+              </div>
+            )}
           </div>
         </CardContent>
         )}

@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import { aiVaultKey, vaultDeleteSecret, vaultGetSecret, vaultSetSecret } from "@/lib/vault";
 
 export type AiProvider = "ollama" | "openai" | "anthropic" | "gemini" | "groq" | "deepseek" | "openrouter" | "mistral" | "custom";
+export type SttProvider = "native" | "openai_whisper" | "groq_whisper" | "custom_stt";
 
 export interface AiChatMessage {
   id: string;
@@ -65,6 +66,10 @@ interface AiState {
   customHeaders: string;
   temperature: number;
   maxTokens: number;
+  sttProvider: SttProvider;
+  sttBaseUrl: string;
+  sttModel: string;
+  sttKey: string;
   /** True when keys were hydrated from DPAPI vault. */
   vaultHydrated: boolean;
 
@@ -73,6 +78,7 @@ interface AiState {
 
   set: (patch: Partial<AiState>) => void;
   setApiKey: (provider: Exclude<AiProvider, "ollama">, key: string) => Promise<void>;
+  setSttKey: (key: string) => Promise<void>;
   hydrateVaultKeys: () => Promise<void>;
   activeModel: () => string;
   activeKey: () => string;
@@ -115,6 +121,10 @@ export const useAiStore = create<AiState>()(
       customHeaders: "",
       temperature: 0.3,
       maxTokens: 4096,
+      sttProvider: "native",
+      sttBaseUrl: "https://api.openai.com/v1/audio/transcriptions",
+      sttModel: "whisper-1",
+      sttKey: "",
       vaultHydrated: false,
 
       conversations: [],
@@ -138,9 +148,16 @@ export const useAiStore = create<AiState>()(
         else await vaultDeleteSecret(vKey);
       },
 
+      setSttKey: async (key) => {
+        const clean = key.trim();
+        set({ sttKey: clean });
+        if (clean) await vaultSetSecret("ai:stt:key", clean);
+        else await vaultDeleteSecret("ai:stt:key");
+      },
+
       hydrateVaultKeys: async () => {
         if (get().vaultHydrated) return;
-        const [oa, an, ge, gr, ds, or, mi, cu] = await Promise.all([
+        const [oa, an, ge, gr, ds, or, mi, cu, stt] = await Promise.all([
           vaultGetSecret(aiVaultKey("openai")).catch(() => null),
           vaultGetSecret(aiVaultKey("anthropic")).catch(() => null),
           vaultGetSecret(aiVaultKey("gemini")).catch(() => null),
@@ -149,6 +166,7 @@ export const useAiStore = create<AiState>()(
           vaultGetSecret(aiVaultKey("openrouter")).catch(() => null),
           vaultGetSecret(aiVaultKey("mistral")).catch(() => null),
           vaultGetSecret(aiVaultKey("custom")).catch(() => null),
+          vaultGetSecret("ai:stt:key").catch(() => null),
         ]);
         set((s) => ({
           openaiKey: oa ?? s.openaiKey,
@@ -159,6 +177,7 @@ export const useAiStore = create<AiState>()(
           openrouterKey: or ?? s.openrouterKey,
           mistralKey: mi ?? s.mistralKey,
           customKey: cu ?? s.customKey,
+          sttKey: stt ?? s.sttKey,
           vaultHydrated: true,
         }));
       },
@@ -292,6 +311,9 @@ export const useAiStore = create<AiState>()(
         customHeaders: s.customHeaders,
         temperature: s.temperature,
         maxTokens: s.maxTokens,
+        sttProvider: s.sttProvider,
+        sttBaseUrl: s.sttBaseUrl,
+        sttModel: s.sttModel,
         conversations: s.conversations,
         activeChatId: s.activeChatId,
       }),

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Search, Moon, Sun, Settings, Terminal, Info, Columns2, Clipboard, AlertTriangle, Wifi, Cpu, Clock } from "lucide-react";
+import { Search, Moon, Sun, Settings, Terminal, Info, Columns2, Clipboard, AlertTriangle, Wifi, Cpu, Clock, Mic } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/useAppStore";
 import { useProjectStore } from "@/stores/useProjectStore";
@@ -9,6 +9,7 @@ import { toast } from "@/components/ui/toast";
 import { getLogs, subscribeLogs } from "@/lib/logBus";
 import { cn } from "@/lib/utils";
 import { AboutModal } from "@/components/AboutModal";
+import { StarWorkspace } from "@/components/StarWorkspace";
 
 const SPLIT_DEFAULTS = [
   "terminal",
@@ -48,6 +49,7 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
   const appOpenCount = useAppStore((s) => s.appOpenCount);
   const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(null);
   const [telemetryMenuOpen, setTelemetryMenuOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const logDock = useAppStore((s) => s.logDock);
   const setLogDock = useAppStore((s) => s.setLogDock);
   const splitToolId = useAppStore((s) => s.splitToolId);
@@ -138,6 +140,17 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
           <span>Search tools &amp; actions…</span>
           <kbd className="ml-auto rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Ctrl K</kbd>
         </button>
+
+        <Button
+          size="icon"
+          variant={voiceOpen ? "secondary" : "ghost"}
+          className="h-7 w-7 shrink-0"
+          onClick={() => setVoiceOpen((v) => !v)}
+          title="STAR — Voice & Text Agent"
+          aria-label="STAR Voice & Text Agent"
+        >
+          <Mic className="size-3.5" />
+        </Button>
 
         {/* Floatable Telemetry Pill (or minimal top-right pill when disabled) */}
         {!showTopTelemetry ? (
@@ -388,6 +401,37 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
         </div>
       </header>
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
+
+      {voiceOpen && (
+        <div className="fixed right-4 top-12 z-[9998] h-[440px] w-[520px] max-w-[95vw] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl">
+          <div className="flex items-center justify-end border-b border-border/60 bg-card/40 px-2 py-1">
+            <button
+              type="button"
+              onClick={async () => {
+                setVoiceOpen(false);
+                try {
+                  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+                  new WebviewWindow(`star-${Date.now()}`, {
+                    url: "/#/star-workspace",
+                    title: "STAR — Live Agent",
+                    width: 760,
+                    height: 560,
+                    alwaysOnTop: true,
+                  });
+                } catch {
+                  window.open(`${window.location.origin}/#/star-workspace`, "_blank", "width=760,height=560");
+                }
+              }}
+              className="rounded px-2 py-0.5 text-[10px] font-semibold text-primary hover:bg-secondary"
+            >
+              Pop Out STAR Screen
+            </button>
+          </div>
+          <div className="h-[calc(100%-28px)]">
+            <StarWorkspace onClose={() => setVoiceOpen(false)} />
+          </div>
+        </div>
+      )}
     </>
   );
 }

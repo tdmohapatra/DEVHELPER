@@ -12,7 +12,9 @@ import { Toaster } from "@/components/ui/toast";
 import { Dashboard } from "@/pages/Dashboard";
 import { ToolList } from "@/pages/ToolList";
 import { Settings } from "@/pages/Settings";
+import { StarWorkspace } from "@/components/StarWorkspace";
 import { useAppStore, viewFromHash } from "@/stores/useAppStore";
+import { clickElementByText, fillElementByText } from "@/lib/agentEngine";
 import { getTool, TOOLS } from "@/tools/registry";
 
 /** Build active map of "Ctrl+Shift+X" shortcut strings to tool ids, respecting user overrides. */
@@ -196,6 +198,53 @@ export default function App() {
     };
   }, [openTool]);
 
+  // Listen for remote actions from the pop-out STAR Agent window.
+  useEffect(() => {
+    if (!isTauri()) return;
+    if (window.location.hash === "#/star-workspace" || window.location.hash === "#/telemetry-widget") return;
+    let unlisten: (() => void) | null = null;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<{ kind?: string; toolId?: string; preset?: string; theme?: "dark" | "light"; target?: string; value?: string }>(
+          "star:remote-action",
+          (ev) => {
+            const p = ev.payload;
+            if (!p) return;
+            const store = useAppStore.getState();
+            if (p.kind === "open_tool" && p.toolId) store.openTool(p.toolId);
+            else if (p.kind === "split_tool" && p.toolId) store.setSplitTool(p.toolId);
+            else if (p.kind === "click_element" && p.target) {
+              setTimeout(() => {
+                try {
+                  clickElementByText(p.target!);
+                } catch {
+                  // ignore if element not mounted yet
+                }
+              }, 300);
+            } else if (p.kind === "fill_element" && p.target !== undefined) {
+              setTimeout(() => {
+                try {
+                  fillElementByText(p.target!, p.value ?? "");
+                } catch {
+                  // ignore
+                }
+              }, 300);
+            } else if (p.kind === "set_theme") {
+              if (p.preset) store.setThemePreset(p.preset as any);
+              if (p.theme === "dark" || p.theme === "light") store.setTheme(p.theme);
+            }
+          },
+        ),
+      )
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   const view = useAppStore((s) => s.view);
   const splitToolId = useAppStore((s) => s.splitToolId);
   const setSplitTool = useAppStore((s) => s.setSplitTool);
@@ -204,6 +253,13 @@ export default function App() {
 
   if (typeof window !== "undefined" && window.location.hash === "#/telemetry-widget") {
     return <TelemetryWidget />;
+  }
+  if (typeof window !== "undefined" && window.location.hash === "#/star-workspace") {
+    return (
+      <div className="h-screen w-screen overflow-hidden bg-background text-foreground">
+        <StarWorkspace standalone />
+      </div>
+    );
   }
 
   // Tag every subsequent log entry with the screen it came from.

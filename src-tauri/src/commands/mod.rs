@@ -22,6 +22,7 @@ pub mod devtools;
 pub mod proxy_otlp;
 pub mod mcp_rag;
 pub mod net_catcher;
+pub mod agent_engine;
 pub mod browser_auto;
 
 /// Spawn a subprocess without flashing a console window on Windows release builds.
