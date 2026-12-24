@@ -35,6 +35,8 @@ import { executeRequest } from "@/lib/http";
 import { aiStreamChat } from "@/lib/ai";
 import { isTauri } from "@/lib/platform";
 import { useBrowserStore } from "@/stores/useBrowserStore";
+import { useAppStore } from "@/stores/useAppStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import {
   blocksToMarkdown,
   normalizeAddressBarUrl,
@@ -159,6 +161,8 @@ export function CustomBrowser({ initialUrl, embedded = false, onClose }: CustomB
     clearHistory,
   } = useBrowserStore();
 
+  const openTool = useAppStore((s) => s.openTool);
+  const dispatchHandoff = usePlatformStore((s) => s.dispatchHandoff);
   const startUrl = initialUrl || homeUrl;
   const [mode, setMode] = useState<BrowserViewMode>(defaultMode);
   const [addressInput, setAddressInput] = useState(startUrl);
@@ -1266,6 +1270,17 @@ export function CustomBrowser({ initialUrl, embedded = false, onClose }: CustomB
           <Button size="sm" variant="ghost" onClick={copyPageText} title="Copy extracted text">
             <Copy className="mr-1 h-3.5 w-3.5" />
             Copy Text
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              dispatchHandoff({ kind: "open-url", url: currentUrl });
+              openTool("browser-automation");
+            }}
+            title="Automate this URL in Browser Automation Studio"
+          >
+            Automate
           </Button>
           <Button
             size="sm"

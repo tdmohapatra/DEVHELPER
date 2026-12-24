@@ -114,6 +114,23 @@ describe("parseMssqlConnString", () => {
     expect(built).toContain("Database=App");
     expect(built).toContain("Password=p");
   });
+
+  it("preserves special characters in quoted and braced passwords", () => {
+    const dq = parseMssqlConnString('Server=db01;User Id=sa;Password="p@ss;word=1""2";Database=App');
+    expect(dq.password).toBe('p@ss;word=1"2');
+    expect(dq.conn.database).toBe("App");
+
+    const sq = parseMssqlConnString("Server=db01;User Id=sa;Password='p@ss;word''3';Database=App");
+    expect(sq.password).toBe("p@ss;word'3");
+    expect(sq.conn.database).toBe("App");
+
+    const braced = parseMssqlConnString("Server=db01;User Id=sa;Password={p@ss;word}}4};Database=App");
+    expect(braced.password).toBe("p@ss;word}4");
+    expect(braced.conn.database).toBe("App");
+
+    const unquoted = parseMssqlConnString("Server=db01;User Id=sa;Password=P@ss#123=!;Database=App");
+    expect(unquoted.password).toBe("P@ss#123=!");
+  });
 });
 
 describe("encryption and dropped keys", () => {

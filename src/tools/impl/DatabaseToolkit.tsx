@@ -1657,6 +1657,23 @@ export function DatabaseToolkit() {
                         {(total === null || total > result.rows.length) && (
                           <span className="text-[11px]">Copy and export cover this page only.</span>
                         )}
+                        {result.rows.length > 0 && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="ml-auto h-7 text-[11px]"
+                            onClick={() => {
+                              usePlatformStore.getState().setHandoffData({
+                                kind: "tabular-grid",
+                                headers: result.columns,
+                                rows: result.rows.map((r) => result.columns.map((_, i) => String(r[i] ?? ""))),
+                              });
+                              useAppStore.getState().openTool("markdown-excel");
+                            }}
+                          >
+                            Open in Excel Studio
+                          </Button>
+                        )}
                       </div>
                     )}
 

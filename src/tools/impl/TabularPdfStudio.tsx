@@ -42,8 +42,75 @@ export function TabularPdfStudio() {
   const [exportMode, setExportMode] = useState<"json" | "sql" | "csv-from-json">("json");
   const [exportOut, setExportOut] = useState("");
   const [pdfResult, setPdfResult] = useState<PdfInspectionResult | null>(null);
+  const [zoomPct, setZoomPct] = useState(100);
+  const [colWidth, setColWidth] = useState(130);
+  const [fontSize, setFontSize] = useState(12);
+  const [findText, setFindText] = useState("");
+  const [replaceText, setReplaceText] = useState("");
 
   const parsed = useMemo(() => parseDelimited(rawCsv), [rawCsv]);
+
+  const rowsToCsv = (headers: string[], rows: string[][]) => {
+    const esc = (v: string) => (v.includes(",") || v.includes('"') || v.includes("\n") ? `"${v.replace(/"/g, '""')}"` : v);
+    return [headers.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))].join("\n");
+  };
+
+  const deduplicateCsv = () => {
+    if (parsed.rows.length <= 1) return;
+    const seen = new Set<string>();
+    const unique = parsed.rows.filter((r) => {
+      const k = JSON.stringify(r);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    setRawCsv(rowsToCsv(parsed.headers, unique));
+    toast.success(`Removed ${parsed.rows.length - unique.length} duplicate row(s)`);
+  };
+
+  const trimCsv = () => {
+    setRawCsv(rowsToCsv(parsed.headers.map((h) => h.trim()), parsed.rows.map((r) => r.map((c) => c.trim()))));
+    toast.success("Trimmed whitespace from all cells");
+  };
+
+  const dropEmptyCsv = () => {
+    const kept = parsed.rows.filter((r) => r.some((c) => c.trim() !== ""));
+    setRawCsv(rowsToCsv(parsed.headers, kept));
+    toast.success(`Removed ${parsed.rows.length - kept.length} empty row(s)`);
+  };
+
+  const transposeCsv = () => {
+    if (parsed.headers.length === 0) return;
+    const all = [parsed.headers, ...parsed.rows];
+    const cols = Math.max(...all.map((r) => r.length));
+    const trans = Array.from({ length: cols }, (_, c) => all.map((r) => r[c] ?? ""));
+    setRawCsv(rowsToCsv(trans[0] ?? [], trans.slice(1)));
+    toast.success("Transposed rows and columns");
+  };
+
+  const replaceAllCsv = () => {
+    if (!findText) return;
+    setRawCsv((prev) => prev.split(findText).join(replaceText));
+    toast.success(`Replaced "${findText}"`);
+  };
+
+  const activeColIdx = sortCol ?? 0;
+  const columnStats = useMemo(() => {
+    if (parsed.headers.length === 0 || parsed.rows.length === 0) return null;
+    const nums = parsed.rows.map((r) => Number(r[activeColIdx])).filter((n) => !Number.isNaN(n) && Number.isFinite(n));
+    const nonEmpty = parsed.rows.filter((r) => (r[activeColIdx] ?? "").trim() !== "").length;
+    if (nums.length === 0) return { label: parsed.headers[activeColIdx] ?? `Col ${activeColIdx + 1}`, nonEmpty, numeric: false as const };
+    const sum = nums.reduce((a, b) => a + b, 0);
+    return {
+      label: parsed.headers[activeColIdx] ?? `Col ${activeColIdx + 1}`,
+      nonEmpty,
+      numeric: true as const,
+      sum: Number(sum.toFixed(2)),
+      avg: Number((sum / nums.length).toFixed(2)),
+      min: Math.min(...nums),
+      max: Math.max(...nums),
+    };
+  }, [parsed, activeColIdx]);
 
   const displayedRows = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -182,6 +249,49 @@ export function TabularPdfStudio() {
             </div>
           </div>
 
+          {/* Sliders, Zoom +/-, Excel Tools & Column Stats */}
+          <div className="flex flex-wrap items-center gap-3 border-b border-border/70 bg-muted/20 px-3 py-1.5 text-[11px]">
+            <div className="flex items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0.5">
+              <span className="text-muted-foreground mr-1">Zoom</span>
+              <button type="button" onClick={() => setZoomPct((z) => Math.max(70, z - 10))} className="px-1.5 font-bold hover:text-primary" title="Zoom Out (-)">-</button>
+              <span className="w-9 text-center font-mono">{zoomPct}%</span>
+              <button type="button" onClick={() => setZoomPct((z) => Math.min(150, z + 10))} className="px-1.5 font-bold hover:text-primary" title="Zoom In (+)">+</button>
+            </div>
+            <label className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">Col ({colWidth}px)</span>
+              <input type="range" min={80} max={260} step={10} value={colWidth} onChange={(e) => setColWidth(Number(e.target.value))} className="h-1.5 w-20 accent-primary" />
+            </label>
+            <label className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">Font ({fontSize}px)</span>
+              <input type="range" min={10} max={16} step={1} value={fontSize} onChange={(e) => setFontSize(Number(e.target.value))} className="h-1.5 w-16 accent-primary" />
+            </label>
+            <div className="flex items-center gap-1">
+              <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={deduplicateCsv}>Dedupe</Button>
+              <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={trimCsv}>Trim</Button>
+              <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={transposeCsv}>Transpose</Button>
+              <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={dropEmptyCsv}>Drop Empty</Button>
+            </div>
+            <div className="flex items-center gap-1">
+              <Input value={findText} onChange={(e) => setFindText(e.target.value)} placeholder="Find..." className="h-6 w-20 text-[11px]" />
+              <Input value={replaceText} onChange={(e) => setReplaceText(e.target.value)} placeholder="Replace..." className="h-6 w-20 text-[11px]" />
+              <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={replaceAllCsv} disabled={!findText}>Replace</Button>
+            </div>
+            {columnStats && (
+              <div className="ml-auto flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                <Badge variant="outline" className="text-[10px]">{columnStats.label}</Badge>
+                <span>Count: {columnStats.nonEmpty}</span>
+                {columnStats.numeric && (
+                  <>
+                    <span>Sum: {columnStats.sum}</span>
+                    <span>Avg: {columnStats.avg}</span>
+                    <span>Min: {columnStats.min}</span>
+                    <span>Max: {columnStats.max}</span>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="grid min-h-0 flex-1 lg:grid-cols-[360px_1fr]">
             <div className="flex min-h-0 flex-col border-r border-border p-2.5 gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -212,12 +322,12 @@ export function TabularPdfStudio() {
                 </div>
               ) : (
                 <div className="overflow-auto rounded-md border border-border">
-                  <table className="w-full text-left text-xs">
+                  <table className="text-left" style={{ fontSize: `${Math.round((fontSize * zoomPct) / 100)}px` }}>
                     <thead className="sticky top-0 bg-muted/70 text-[11px]">
                       <tr>
                         <th className="w-10 px-2 py-1.5 text-muted-foreground">#</th>
                         {parsed.headers.map((h, colIdx) => (
-                          <th key={h + colIdx} className="px-2.5 py-1.5 font-mono">
+                          <th key={h + colIdx} className="px-2.5 py-1.5 font-mono" style={{ minWidth: `${colWidth}px` }}>
                             <button
                               type="button"
                               onClick={() => {

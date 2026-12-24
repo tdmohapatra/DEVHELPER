@@ -8,6 +8,7 @@ import { useAppStore, type View } from "@/stores/useAppStore";
 import { ToolHoverTrigger } from "@/components/ToolHoverInfo";
 import { playSound, useSoundStore } from "@/lib/sound";
 import { cn } from "@/lib/utils";
+import { isTauri } from "@/lib/platform";
 import type { Tool } from "@/tools/types";
 
 /**
@@ -324,24 +325,115 @@ function ToolRow({ tool, active, onClick, indent, showCategory }: {
   showCategory?: boolean;
 }) {
   const color = CATEGORY_COLORS[tool.category];
+  const setSplitTool = useAppStore((s) => s.setSplitTool);
+  const toggleFavorite = useAppStore((s) => s.toggleFavorite);
+  const isFavorite = useAppStore((s) => s.isFavorite(tool.id));
+  const toggleToolVisibility = useAppStore((s) => s.toggleToolVisibility);
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!menuPos) return;
+    const close = () => setMenuPos(null);
+    window.addEventListener("click", close);
+    window.addEventListener("contextmenu", close);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("contextmenu", close);
+    };
+  }, [menuPos]);
+
   return (
-    <ToolHoverTrigger tool={tool} side="right">
-      <button
-        onClick={onClick}
-        aria-current={active ? "page" : undefined}
-        className={cn(
-          "relative flex w-full items-center gap-2 rounded-md py-1 pr-1.5 text-left text-[13px] transition-colors",
-          indent ? "pl-6" : "pl-1.5",
-          active ? cn(color.bg, color.text, "font-medium") : "text-foreground/75 hover:bg-secondary hover:text-foreground",
-        )}
-      >
-        <tool.icon className="size-3.5 shrink-0" />
-        <span className="truncate">{tool.name}</span>
-        {showCategory && (
-          <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{CATEGORIES.find((c) => c.id === tool.category)?.label}</span>
-        )}
-      </button>
-    </ToolHoverTrigger>
+    <>
+      <ToolHoverTrigger tool={tool} side="right">
+        <button
+          onClick={onClick}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setMenuPos({ x: e.clientX, y: e.clientY });
+          }}
+          aria-current={active ? "page" : undefined}
+          className={cn(
+            "relative flex w-full items-center gap-2 rounded-md py-1 pr-1.5 text-left text-[13px] transition-colors",
+            indent ? "pl-6" : "pl-1.5",
+            active ? cn(color.bg, color.text, "font-medium") : "text-foreground/75 hover:bg-secondary hover:text-foreground",
+          )}
+        >
+          <tool.icon className="size-3.5 shrink-0" />
+          <span className="truncate">{tool.name}</span>
+          {showCategory && (
+            <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{CATEGORIES.find((c) => c.id === tool.category)?.label}</span>
+          )}
+        </button>
+      </ToolHoverTrigger>
+      {menuPos && (
+        <div
+          style={{ left: menuPos.x, top: menuPos.y }}
+          className="fixed z-50 w-48 rounded-lg border border-border bg-popover p-1 text-xs shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground truncate">
+            {tool.name}
+          </div>
+          <button
+            type="button"
+            onClick={() => { onClick(); setMenuPos(null); }}
+            className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-secondary"
+          >
+            Open in Main View
+          </button>
+          <button
+            type="button"
+            onClick={() => { setSplitTool(tool.id); setMenuPos(null); }}
+            className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-primary hover:bg-secondary"
+          >
+            Open in Split Screen
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              setMenuPos(null);
+              if (isTauri()) {
+                try {
+                  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+                  const win = new WebviewWindow(`tool-${tool.id}-${Date.now()}`, {
+                    url: `/#${tool.route}`,
+                    title: `${tool.name} — DevHelper`,
+                    width: 1120,
+                    height: 760,
+                  });
+                  win.once("tauri://error", () => {
+                    window.open(`${window.location.origin}/#${tool.route}`, "_blank", "noopener");
+                  });
+                  return;
+                } catch {
+                  // fallback
+                }
+              }
+              window.open(`${window.location.origin}/#${tool.route}`, "_blank", "noopener");
+            }}
+            className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-secondary"
+          >
+            Open in New Window
+          </button>
+          <div className="my-1 h-px bg-border" />
+          <button
+            type="button"
+            onClick={() => { toggleFavorite(tool.id); setMenuPos(null); }}
+            className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-secondary"
+          >
+            {isFavorite ? "Remove from Favorites" : "Add to Favorites"}
+          </button>
+          <button
+            type="button"
+            onClick={() => { toggleToolVisibility(tool.id); setMenuPos(null); }}
+            className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-muted-foreground hover:bg-secondary"
+          >
+            Hide from Sidebar
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

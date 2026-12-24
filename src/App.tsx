@@ -45,6 +45,65 @@ function Content() {
   }
 }
 
+function TelemetryWidget() {
+  const appOpenCount = useAppStore((s) => s.appOpenCount);
+  const [utc, setUtc] = useState(() => new Date().toISOString().slice(11, 19));
+  const [online, setOnline] = useState(() => navigator.onLine);
+  const [loadPct, setLoadPct] = useState(12);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setUtc(new Date().toISOString().slice(11, 19));
+      setOnline(navigator.onLine);
+      const mem = (performance as Performance & { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
+      if (mem && mem.jsHeapSizeLimit > 0) {
+        setLoadPct(Math.min(99, Math.max(4, Math.round((mem.usedJSHeapSize / mem.jsHeapSizeLimit) * 100))));
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const startDrag = async (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().startDragging();
+    } catch {
+      // ignore in browser
+    }
+  };
+
+  return (
+    <div
+      data-tauri-drag-region
+      onMouseDown={startDrag}
+      className="flex h-screen w-screen cursor-grab active:cursor-grabbing items-center justify-between gap-2 rounded-full border border-border bg-background/95 px-3 font-mono text-[11px] text-foreground shadow-xl select-none"
+    >
+      <span className="pointer-events-none font-semibold text-primary">{utc} UTC</span>
+      <span className={online ? "pointer-events-none text-emerald-400" : "pointer-events-none text-rose-400"}>
+        {online ? "Online" : "Offline"}
+      </span>
+      <span className="pointer-events-none text-sky-400">{loadPct}%</span>
+      <span className="pointer-events-none text-foreground/80">#{appOpenCount}</span>
+      <button
+        type="button"
+        onClick={async () => {
+          try {
+            const { getCurrentWindow } = await import("@tauri-apps/api/window");
+            await getCurrentWindow().close();
+          } catch {
+            window.close();
+          }
+        }}
+        className="rounded px-1 text-muted-foreground hover:text-rose-400"
+        title="Close widget"
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
 export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const openTool = useAppStore((s) => s.openTool);
@@ -52,6 +111,7 @@ export default function App() {
 
   // Deep-linking: honour the URL hash on load and on manual hash changes.
   useEffect(() => {
+    useAppStore.getState().incrementAppOpenCount();
     const apply = () => {
       const v = viewFromHash();
       if (v) v.kind === "tool" ? openTool(v.toolId) : openView(v);
@@ -141,6 +201,10 @@ export default function App() {
   const setSplitTool = useAppStore((s) => s.setSplitTool);
   const splitTool = splitToolId ? getTool(splitToolId) : undefined;
   const viewKey = view.kind === "tool" ? `tool:${view.toolId}` : view.kind;
+
+  if (typeof window !== "undefined" && window.location.hash === "#/telemetry-widget") {
+    return <TelemetryWidget />;
+  }
 
   // Tag every subsequent log entry with the screen it came from.
   useEffect(() => {

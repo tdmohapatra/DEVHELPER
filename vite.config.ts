@@ -14,6 +14,16 @@ export default defineConfig({
   },
   // Prevent Vite from obscuring Rust errors.
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom"],
+          "ui-vendor": ["lucide-react", "zustand"],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

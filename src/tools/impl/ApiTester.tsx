@@ -599,6 +599,23 @@ export function ApiTester() {
           <Button size="sm" variant="ghost" onClick={() => openTool("websocket-tester")} title="Switch to WebSocket Tester">
             <PlugZap className="size-3.5" /> WS
           </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              usePlatformStore.getState().dispatchHandoff({
+                kind: "api-request",
+                method: req.method,
+                url: req.url,
+                headers: {},
+                body: req.body,
+              });
+              openTool("browser-automation");
+            }}
+            title="Convert this API request into a Browser Automation flow"
+          >
+            Automate
+          </Button>
           {running ? (
             <Button size="sm" variant="destructive" onClick={() => { cancelRun.current = true; }}>
               <Ban /> Stop run

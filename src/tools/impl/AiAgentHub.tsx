@@ -1,10 +1,20 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { CopyButton } from "@/components/CopyButton";
 import { toast } from "@/components/ui/toast";
+import { aiChat } from "@/lib/ai";
+import { invokeNative, isTauri } from "@/lib/platform";
+import { useAppStore } from "@/stores/useAppStore";
 import { usePlatformStore, type AgentMode } from "@/stores/usePlatformStore";
+import {
+  AUTOMATION_TEMPLATES,
+  extractedToSql,
+  type AutomationFlow,
+  type AutomationRunResult,
+} from "@/tools/lib/browserAutomation";
 import {
   SPECIALIZED_PERSONAS,
   AGENT_TOOLS,
@@ -23,21 +33,125 @@ import {
   Wrench,
   Search,
   Download,
+  Globe,
+  Database,
 } from "lucide-react";
 
 export function AiAgentHub() {
+  const openTool = useAppStore((s) => s.openTool);
   const agentMode = usePlatformStore((s) => s.agentMode);
   const setAgentMode = usePlatformStore((s) => s.setAgentMode);
   const auditLogs = usePlatformStore((s) => s.auditLogs);
   const logAudit = usePlatformStore((s) => s.logAudit);
+  const dispatchHandoff = usePlatformStore((s) => s.dispatchHandoff);
 
   const [selectedPersona, setSelectedPersona] = useState<AgentPersona>(SPECIALIZED_PERSONAS[0]);
   const [taskPrompt, setTaskPrompt] = useState("");
   const [isRunning, setIsRunning] = useState(false);
   const [steps, setSteps] = useState<AgentStep[]>([]);
   const [pendingApproval, setPendingApproval] = useState<AgentStep | null>(null);
+  const [pendingFlow, setPendingFlow] = useState<AutomationFlow | null>(null);
   const [activeTab, setActiveTab] = useState<"execution" | "tools" | "personas" | "audit">("execution");
   const [toolFilter, setToolFilter] = useState("");
+  const [flows, setFlows] = useState<AutomationFlow[]>(AUTOMATION_TEMPLATES);
+  const [selectedFlowId, setSelectedFlowId] = useState<string>(AUTOMATION_TEMPLATES[0]?.id ?? "");
+  const [lastAutomationRun, setLastAutomationRun] = useState<AutomationRunResult | null>(null);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    invokeNative<AutomationFlow[]>("list_automation_flows")
+      .then((saved) => {
+        if (saved.length > 0) {
+          const merged = [...saved, ...AUTOMATION_TEMPLATES.filter((t) => !saved.some((s) => s.id === t.id))];
+          setFlows(merged);
+          setSelectedFlowId(merged[0].id);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const executeBrowserFlow = async (targetFlow: AutomationFlow) => {
+    if (!isTauri()) {
+      toast.error("Real browser automation requires the desktop Tauri app.");
+      setIsRunning(false);
+      return;
+    }
+    const stepId = crypto.randomUUID();
+    setSteps((prev) => [
+      ...prev,
+      {
+        id: stepId,
+        title: `Run Browser Flow: ${targetFlow.name}`,
+        description: `Executing ${targetFlow.steps.length} step(s) on ${targetFlow.startUrl}`,
+        status: "running",
+        toolCall: { toolName: "run_browser_flow", parameters: { flow: targetFlow.name, startUrl: targetFlow.startUrl } },
+        timestamp: Date.now(),
+      },
+    ]);
+    try {
+      const res = await invokeNative<AutomationRunResult>("run_browser_flow", {
+        flow: targetFlow,
+        attachWsUrl: null,
+      });
+      setLastAutomationRun(res);
+      setSteps((prev) =>
+        prev.map((s) =>
+          s.id === stepId
+            ? {
+                ...s,
+                status: res.status === "completed" ? "completed" : "failed",
+                output:
+                  res.status === "completed"
+                    ? `Completed in ${res.durationMs}ms (${res.finalUrl}). Extracted keys: ${Object.keys(res.extractedData || {}).join(", ") || "none"}`
+                    : res.error || `Status: ${res.status}`,
+              }
+            : s
+        )
+      );
+      logAudit({
+        source: `AgentPersona:${selectedPersona.id}`,
+        action: "run_browser_flow",
+        details: `Ran "${targetFlow.name}" (${res.status})`,
+        status: res.status === "completed" ? "allowed" : "blocked",
+      });
+      toast.success(`Flow "${targetFlow.name}" ${res.status}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSteps((prev) =>
+        prev.map((s) => (s.id === stepId ? { ...s, status: "failed", output: msg } : s))
+      );
+      toast.error(msg);
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const handleRunSelectedFlow = async () => {
+    const target = flows.find((f) => f.id === selectedFlowId);
+    if (!target) {
+      toast.error("Select an automation flow first.");
+      return;
+    }
+    setLastAutomationRun(null);
+    setPendingApproval(null);
+    setPendingFlow(null);
+    if (agentMode === "read_only" || agentMode === "assisted") {
+      const checkpoint: AgentStep = {
+        id: crypto.randomUUID(),
+        title: `Approve Browser Flow: ${target.name}`,
+        description: `Ready to launch browser automation on ${target.startUrl} (${target.steps.length} steps).`,
+        status: "pending_approval",
+        toolCall: { toolName: "run_browser_flow", parameters: { flow: target.name, startUrl: target.startUrl } },
+        timestamp: Date.now(),
+      };
+      setSteps((prev) => [...prev, checkpoint]);
+      setPendingApproval(checkpoint);
+      setPendingFlow(target);
+      return;
+    }
+    setIsRunning(true);
+    await executeBrowserFlow(target);
+  };
 
   const handleStartTask = async () => {
     if (!taskPrompt.trim()) {
@@ -48,87 +162,53 @@ export function AiAgentHub() {
     setIsRunning(true);
     setSteps([]);
     setPendingApproval(null);
+    setPendingFlow(null);
 
-    // Initial plan generation
-    const initialSteps: AgentStep[] = [
+    const planId = crypto.randomUUID();
+    setSteps([
       {
-        id: crypto.randomUUID(),
-        title: "Analyze Task Context & Environment",
-        description: `Persona [${selectedPersona.name}] analyzing requirements: "${taskPrompt.slice(0, 100)}..."`,
+        id: planId,
+        title: "Analyze Task & Run AI Reasoning",
+        description: `Persona [${selectedPersona.name}] processing: "${taskPrompt.slice(0, 120)}"`,
         status: "running",
         timestamp: Date.now(),
       },
-    ];
-    setSteps(initialSteps);
+    ]);
 
-    // Simulate multi-step orchestrator execution
-    setTimeout(() => {
-      setSteps((prev: AgentStep[]) =>
-        prev
-          .map((s, idx): AgentStep => (idx === 0 ? { ...s, status: "completed" as const, output: "Context validated against active project profile." } : s))
-          .concat({
-            id: crypto.randomUUID(),
-            title: "Select & Configure Tool Executions",
-            description: `Identified 3 subtasks requiring tools: [read_file, code_analysis, test_runner]`,
-            status: "running" as const,
-            timestamp: Date.now(),
-          })
+    try {
+      const reply = await aiChat([
+        { role: "system", content: `You are ${selectedPersona.name} (${selectedPersona.role}).` },
+        { role: "user", content: taskPrompt },
+      ]);
+      setSteps((prev) =>
+        prev.map((s) =>
+          s.id === planId ? { ...s, status: "completed", output: reply } : s
+        )
       );
-
-      setTimeout(() => {
-        const nextStep: AgentStep = {
-          id: crypto.randomUUID(),
-          title: "Execute Code Analysis & Workspace Diagnostic",
-          description: "Scanning workspace for potential regression patterns and formatting consistency.",
-          status: (agentMode === "read_only" || agentMode === "assisted" ? "pending_approval" : "running") as AgentStep["status"],
-          toolCall: {
-            toolName: "workspace_search",
-            parameters: { query: taskPrompt.split(" ")[0] || "main" },
-          },
-          timestamp: Date.now(),
-        };
-
-        setSteps((prev: AgentStep[]) =>
-          prev
-            .map((s, idx): AgentStep => (idx === 1 ? { ...s, status: "completed" as const } : s))
-            .concat(nextStep)
-        );
-
-        if (agentMode === "read_only" || agentMode === "assisted") {
-          setPendingApproval(nextStep);
-          setIsRunning(false);
-        } else {
-          // Controlled / Advanced: execute directly
-          setTimeout(() => {
-            setSteps((prev: AgentStep[]) =>
-              prev.map((s): AgentStep =>
-                s.id === nextStep.id
-                  ? {
-                      ...s,
-                      status: "completed" as const,
-                      output: "Diagnostic completed successfully. 0 critical vulnerabilities found. 2 optimization candidates identified.",
-                    }
-                  : s
-              )
-            );
-            logAudit({
-              source: `AgentPersona:${selectedPersona.id}`,
-              action: "workspace_search",
-              details: `Executed search for task: ${taskPrompt}`,
-              status: "allowed",
-            });
-            setIsRunning(false);
-            toast.success("AI Agent finished autonomous analysis pipeline.");
-          }, 1200);
-        }
-      }, 1000);
-    }, 1000);
+      logAudit({
+        source: `AgentPersona:${selectedPersona.id}`,
+        action: "ai_task",
+        details: `Executed AI task: ${taskPrompt.slice(0, 100)}`,
+        status: "allowed",
+      });
+      toast.success("AI Agent completed task.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSteps((prev) =>
+        prev.map((s) => (s.id === planId ? { ...s, status: "failed", output: msg } : s))
+      );
+      toast.error(msg);
+    } finally {
+      setIsRunning(false);
+    }
   };
 
-  const handleApproveStep = () => {
+  const handleApproveStep = async () => {
     if (!pendingApproval) return;
     const approved = pendingApproval;
+    const flowToRun = pendingFlow;
     setPendingApproval(null);
+    setPendingFlow(null);
     setIsRunning(true);
 
     setSteps((prev: AgentStep[]) =>
@@ -137,11 +217,16 @@ export function AiAgentHub() {
           ? {
               ...s,
               status: "completed" as const,
-              output: "Action approved by user. Diagnostic executed: 14 files analyzed, 0 syntax errors.",
+              output: "Approved by user.",
             }
           : s
       )
     );
+
+    if (flowToRun) {
+      await executeBrowserFlow(flowToRun);
+      return;
+    }
 
     logAudit({
       source: `AgentPersona:${selectedPersona.id}`,
@@ -336,6 +421,66 @@ export function AiAgentHub() {
                     Reset
                   </Button>
                 </div>
+              </div>
+
+              {/* Browser Automation Runner & Reusable Bridge */}
+              <div className="rounded-xl border border-border/80 bg-card p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold">
+                    <Globe className="h-3.5 w-3.5 text-primary" /> Browser Automation Runner
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => openTool("browser-automation")}
+                  >
+                    Open Studio
+                  </Button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selectedFlowId}
+                    onChange={(e) => setSelectedFlowId(e.target.value)}
+                    className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs"
+                  >
+                    {flows.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name} ({f.steps.length} steps)
+                      </option>
+                    ))}
+                  </select>
+                  <Button size="sm" onClick={() => void handleRunSelectedFlow()} disabled={isRunning}>
+                    <Play className="mr-1 h-3.5 w-3.5" /> Run
+                  </Button>
+                </div>
+                {lastAutomationRun && (
+                  <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/30 p-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <Badge variant={lastAutomationRun.status === "completed" ? "success" : "destructive"} className="text-[10px]">
+                        {lastAutomationRun.status} · {lastAutomationRun.durationMs}ms
+                      </Badge>
+                      <div className="flex items-center gap-1">
+                        <CopyButton value={JSON.stringify(lastAutomationRun.extractedData, null, 2)} size="sm" variant="ghost" />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={() => {
+                            dispatchHandoff({
+                              kind: "sql-schema",
+                              ddl: extractedToSql(lastAutomationRun.extractedData),
+                              sourceName: lastAutomationRun.flowName,
+                            });
+                            openTool("sql-studio");
+                          }}
+                        >
+                          <Database className="mr-1 h-3 w-3" /> SQL Studio
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Pending User Approval Prompt */}

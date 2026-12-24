@@ -12,6 +12,9 @@ import {
   Download,
   RefreshCw,
   History,
+  Sparkles,
+  Terminal,
+  Share2,
 } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
@@ -20,9 +23,19 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/CopyButton";
 import { NativeNotice } from "@/components/NativeNotice";
+import MonacoEditor from "@/components/MonacoEditor";
 import { invokeNative, isTauri } from "@/lib/platform";
+import { useAppStore } from "@/stores/useAppStore";
+import { usePlatformStore } from "@/stores/usePlatformStore";
 import { toast } from "@/components/ui/toast";
 import { generateNginxConfig, type NginxProxyConfig } from "@/tools/lib/nginx";
+
+const NGINX_PRESETS: { label: string; patch: Partial<NginxProxyConfig> }[] = [
+  { label: "API Proxy", patch: { publicPort: 80, https: false, websocketSupport: false, securityHeaders: true, rateLimitRps: 30, clientMaxBodyMb: 25 } },
+  { label: "HTTPS + Hardened", patch: { publicPort: 443, https: true, redirectHttpToHttps: true, securityHeaders: true, rateLimitRps: 20 } },
+  { label: "WebSocket / SSE", patch: { websocketSupport: true, rateLimitRps: 0, clientMaxBodyMb: 50 } },
+  { label: "Large Uploads", patch: { clientMaxBodyMb: 500, rateLimitRps: 10 } },
+];
 
 interface NginxDetect {
   found: boolean;
@@ -48,6 +61,9 @@ interface SavedHistory {
 const HISTORY_KEY = "devhelper-nginx-history";
 
 export function NginxStudio() {
+  const openTool = useAppStore((s) => s.openTool);
+  const { setContextualAiOpen, setAiDrawerPromptDraft, dispatchHandoff } = usePlatformStore();
+  const [tunnelProvider, setTunnelProvider] = useState<"cloudflared" | "ngrok">("cloudflared");
   const [cfg, setCfg] = useState<NginxProxyConfig>({
     localIp: "127.0.0.1",
     localPort: 5000,
@@ -254,7 +270,10 @@ export function NginxStudio() {
                 <Input className="h-8 text-xs font-mono" value={cfg.sslCertPath ?? ""} onChange={(e) => patch({ sslCertPath: e.target.value })} placeholder="Certificate path (fullchain.pem)" />
                 <Input className="h-8 text-xs font-mono" value={cfg.sslKeyPath ?? ""} onChange={(e) => patch({ sslKeyPath: e.target.value })} placeholder="Private key path (privkey.pem)" />
                 <p className="text-[11px] text-muted-foreground">
-                  SSL Setup: Use Certbot / win-acme for Let&apos;s Encrypt certs, or Cloudflare Origin CA certs when proxied behind Cloudflare.
+                  SSL Setup: Use Certbot / win-acme for Let&apos;s Encrypt certs, or generate local dev certs in{" "}
+                  <button type="button" onClick={() => openTool("ssl-cert-manager")} className="text-primary underline">
+                    SSL/TLS Cert Manager
+                  </button>.
                 </p>
               </div>
             )}
@@ -292,6 +311,59 @@ export function NginxStudio() {
             {cmdOutput && <pre className="mono rounded border border-border bg-secondary/40 p-2 text-[11px] whitespace-pre-wrap">{cmdOutput}</pre>}
           </div>
 
+          {/* Share Publicly: LAN & Internet Tunnel */}
+          <div className="border-t border-border pt-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold">
+                <Share2 className="size-3.5 text-primary" /> Share Local Port Publicly
+              </span>
+              <Badge variant="outline" className="text-[10px]">Port {cfg.localPort || 5000}</Badge>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              <strong>Same Wi-Fi/LAN:</strong> Start NGINX above and share{" "}
+              <code className="font-mono">http://&lt;your-LAN-IP&gt;:{cfg.publicPort || 80}</code>.{" "}
+              <strong>Internet:</strong> Run a tunnel below to get a public HTTPS URL.
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                value={tunnelProvider}
+                onChange={(e) => setTunnelProvider(e.target.value as "cloudflared" | "ngrok")}
+                className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+              >
+                <option value="cloudflared">Cloudflare Tunnel (free, no account)</option>
+                <option value="ngrok">ngrok (requires auth token)</option>
+              </select>
+              <CopyButton
+                value={
+                  tunnelProvider === "cloudflared"
+                    ? `cloudflared tunnel --url http://localhost:${cfg.localPort || 5000}`
+                    : `ngrok http ${cfg.localPort || 5000}`
+                }
+                label="Copy Cmd"
+                size="sm"
+                variant="outline"
+              />
+              <Button
+                size="sm"
+                onClick={() => {
+                  const cmd =
+                    tunnelProvider === "cloudflared"
+                      ? `cloudflared tunnel --url http://localhost:${cfg.localPort || 5000}`
+                      : `ngrok http ${cfg.localPort || 5000}`;
+                  dispatchHandoff({ kind: "open-terminal", cwd: ".", command: cmd });
+                  openTool("terminal");
+                }}
+              >
+                <Terminal className="size-3.5" /> Launch in Terminal
+              </Button>
+            </div>
+            <pre className="rounded border border-border/70 bg-secondary/30 px-2.5 py-1.5 font-mono text-[11px] text-foreground/90">
+              {tunnelProvider === "cloudflared"
+                ? `cloudflared tunnel --url http://localhost:${cfg.localPort || 5000}`
+                : `ngrok http ${cfg.localPort || 5000}`}
+            </pre>
+          </div>
+
           {history.length > 0 && (
             <div className="border-t border-border pt-3 space-y-1.5">
               <div className="flex items-center gap-1 text-xs font-semibold"><History className="size-3.5" /> Config History</div>
@@ -314,13 +386,28 @@ export function NginxStudio() {
           <div className="rounded-lg border border-border p-3 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="flex items-center gap-1.5 text-sm font-semibold"><Globe className="size-4 text-cyan-500" /> Generated nginx.conf</span>
-              <div className="ml-auto flex gap-1.5">
+              <div className="ml-auto flex flex-wrap gap-1.5">
+                {NGINX_PRESETS.map((p) => (
+                  <Button key={p.label} size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => patch(p.patch)}>
+                    {p.label}
+                  </Button>
+                ))}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setAiDrawerPromptDraft(`Audit this NGINX configuration for security, performance, and edge cases:\n\n\`\`\`nginx\n${generatedConf}\n\`\`\``);
+                    setContextualAiOpen(true);
+                  }}
+                >
+                  <Sparkles className="size-3.5 text-fuchsia-400" /> AI Audit
+                </Button>
                 <Button size="sm" variant="outline" onClick={() => { saveToHistory(); toast.success("Saved to config history"); }}>Save snapshot</Button>
                 <CopyButton value={generatedConf} label="Copy conf" />
                 <Button size="sm" variant="outline" onClick={downloadConf}><Download className="size-3.5" /> Download</Button>
               </div>
             </div>
-            <Textarea mono readOnly className="h-[360px] bg-secondary/20 text-xs" value={generatedConf} />
+            <MonacoEditor value={generatedConf} onChange={() => {}} language="ini" readOnly className="h-[360px]" />
           </div>
 
           <div className="rounded-lg border border-border p-3 space-y-2">

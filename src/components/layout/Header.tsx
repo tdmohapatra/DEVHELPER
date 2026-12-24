@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Search, Moon, Sun, Settings, Terminal, Info, Columns2, Clipboard } from "lucide-react";
+import { Search, Moon, Sun, Settings, Terminal, Info, Columns2, Clipboard, AlertTriangle, Wifi, Cpu, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/useAppStore";
 import { useProjectStore } from "@/stores/useProjectStore";
@@ -39,6 +39,15 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const openView = useAppStore((s) => s.openView);
   const openTool = useAppStore((s) => s.openTool);
+  const showTopTelemetry = useAppStore((s) => s.showTopTelemetry);
+  const toggleTopTelemetry = useAppStore((s) => s.toggleTopTelemetry);
+  const networkRefreshMs = useAppStore((s) => s.networkRefreshMs);
+  const setNetworkRefreshMs = useAppStore((s) => s.setNetworkRefreshMs);
+  const systemLoadRefreshMs = useAppStore((s) => s.systemLoadRefreshMs);
+  const setSystemLoadRefreshMs = useAppStore((s) => s.setSystemLoadRefreshMs);
+  const appOpenCount = useAppStore((s) => s.appOpenCount);
+  const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(null);
+  const [telemetryMenuOpen, setTelemetryMenuOpen] = useState(false);
   const logDock = useAppStore((s) => s.logDock);
   const setLogDock = useAppStore((s) => s.setLogDock);
   const splitToolId = useAppStore((s) => s.splitToolId);
@@ -52,6 +61,50 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
   // Badge the button so a failure is visible even with the dock hidden.
   const [errors, setErrors] = useState(() => getLogs().filter((e) => e.level === "error").length);
   useEffect(() => subscribeLogs((list) => setErrors(list.filter((e) => e.level === "error").length)), []);
+
+  // Minimal floating telemetry: UTC time, network speed, system load + warning indicator
+  const [utcTime, setUtcTime] = useState(() => new Date().toISOString().slice(11, 19));
+  const [netInfo, setNetInfo] = useState<{ online: boolean; mbps: string }>(() => {
+    const conn = (navigator as Navigator & { connection?: { downlink?: number } }).connection;
+    return {
+      online: typeof navigator !== "undefined" ? navigator.onLine : true,
+      mbps: conn?.downlink ? `${conn.downlink} Mbps` : "Online",
+    };
+  });
+  const [loadPct, setLoadPct] = useState(12);
+
+  useEffect(() => {
+    if (!showTopTelemetry) return;
+    const id = setInterval(() => {
+      setUtcTime(new Date().toISOString().slice(11, 19));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [showTopTelemetry]);
+
+  useEffect(() => {
+    if (!showTopTelemetry) return;
+    const id = setInterval(() => {
+      const conn = (navigator as Navigator & { connection?: { downlink?: number } }).connection;
+      setNetInfo({
+        online: navigator.onLine,
+        mbps: !navigator.onLine ? "Offline" : conn?.downlink ? `${conn.downlink} Mbps` : "Online",
+      });
+    }, networkRefreshMs);
+    return () => clearInterval(id);
+  }, [showTopTelemetry, networkRefreshMs]);
+
+  useEffect(() => {
+    if (!showTopTelemetry) return;
+    const id = setInterval(() => {
+      const mem = (performance as Performance & { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
+      if (mem && mem.jsHeapSizeLimit > 0) {
+        setLoadPct(Math.min(99, Math.max(4, Math.round((mem.usedJSHeapSize / mem.jsHeapSizeLimit) * 100))));
+      }
+    }, systemLoadRefreshMs);
+    return () => clearInterval(id);
+  }, [showTopTelemetry, systemLoadRefreshMs]);
+
+  const hasWarning = !netInfo.online || loadPct >= 80 || errors > 0;
 
   const smartClipboardInspect = async () => {
     try {
@@ -68,7 +121,14 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
 
   return (
     <>
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-background/80 px-2 backdrop-blur">
+      <header className="relative flex h-11 shrink-0 items-center gap-2 border-b border-border bg-background/80 px-2 backdrop-blur">
+        {/* Animated theme top edge */}
+        {showTopTelemetry && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] animate-pulse bg-gradient-to-r from-transparent via-primary to-transparent opacity-80"
+          />
+        )}
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
@@ -78,6 +138,170 @@ export function Header({ onOpenPalette }: { onOpenPalette: () => void }) {
           <span>Search tools &amp; actions…</span>
           <kbd className="ml-auto rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Ctrl K</kbd>
         </button>
+
+        {/* Floatable Telemetry Pill (or minimal top-right pill when disabled) */}
+        {!showTopTelemetry ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              if (e.detail === 3) {
+                toggleTopTelemetry();
+                toast.info("Telemetry enabled");
+              }
+            }}
+            className="hidden items-center gap-1.5 rounded-full border border-border/50 bg-secondary/20 px-2.5 py-1 text-[10px] text-muted-foreground/60 hover:text-muted-foreground lg:flex"
+            title="Telemetry disabled — triple-click to enable"
+          >
+            <span className="size-1.5 rounded-full bg-muted-foreground/40" />
+          </button>
+        ) : (
+          <div
+            style={floatPos ? { position: "fixed", left: floatPos.x, top: floatPos.y, zIndex: 9999 } : undefined}
+            className="relative z-[9999] hidden lg:flex"
+          >
+            <div
+              role="button"
+              tabIndex={0}
+              onMouseDown={(e) => {
+                if (e.button !== 0 || e.detail >= 2) return;
+                const startX = e.clientX;
+                const startY = e.clientY;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const origX = floatPos?.x ?? rect.left;
+                const origY = floatPos?.y ?? rect.top;
+                const onMove = (ev: MouseEvent) => {
+                  if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 4) {
+                    setFloatPos({
+                      x: Math.max(8, Math.min(window.innerWidth - 260, origX + (ev.clientX - startX))),
+                      y: Math.max(8, Math.min(window.innerHeight - 40, origY + (ev.clientY - startY))),
+                    });
+                  }
+                };
+                const onUp = () => {
+                  window.removeEventListener("mousemove", onMove);
+                  window.removeEventListener("mouseup", onUp);
+                };
+                window.addEventListener("mousemove", onMove);
+                window.addEventListener("mouseup", onUp);
+              }}
+              onClick={(e) => {
+                if (e.detail === 3) {
+                  setTelemetryMenuOpen((v) => !v);
+                }
+              }}
+              className={cn(
+                "flex cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-full border px-2.5 py-1 font-mono text-[10px] shadow-sm transition-all hover:border-primary/50",
+                hasWarning
+                  ? "border-amber-500/60 bg-amber-500/10 text-amber-400"
+                  : "border-border/70 bg-background/90 text-muted-foreground backdrop-blur",
+              )}
+              title="Drag to float · Triple-click for refresh rate & disable"
+            >
+              <span className="inline-flex items-center gap-1 text-foreground/90">
+                <Clock className="size-3 text-primary" /> {utcTime} UTC
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Wifi className={cn("size-3", netInfo.online ? "text-emerald-400" : "text-rose-400")} /> {netInfo.mbps}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Cpu className="size-3 text-sky-400" /> {loadPct}%
+              </span>
+              <span className="inline-flex items-center gap-1 text-foreground/80" title="Total application opens">
+                #{appOpenCount}
+              </span>
+              {hasWarning && (
+                <AlertTriangle className="size-3 animate-bounce text-amber-400" aria-label="System warning" />
+              )}
+            </div>
+
+            {telemetryMenuOpen && (
+              <div className="absolute right-0 top-8 z-[9999] w-52 rounded-lg border border-border bg-popover p-2 text-xs shadow-xl">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Network Refresh
+                </div>
+                <div className="grid grid-cols-4 gap-1 mb-2">
+                  {[500, 1000, 2000, 5000].map((ms) => (
+                    <button
+                      key={`net-${ms}`}
+                      type="button"
+                      onClick={() => setNetworkRefreshMs(ms)}
+                      className={cn(
+                        "rounded px-1.5 py-1 font-mono text-[10px] border",
+                        networkRefreshMs === ms ? "border-primary bg-primary/15 text-primary" : "border-border hover:bg-secondary",
+                      )}
+                    >
+                      {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
+                    </button>
+                  ))}
+                </div>
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  System Load Refresh
+                </div>
+                <div className="grid grid-cols-4 gap-1 mb-2">
+                  {[500, 1000, 2000, 5000].map((ms) => (
+                    <button
+                      key={`sys-${ms}`}
+                      type="button"
+                      onClick={() => setSystemLoadRefreshMs(ms)}
+                      className={cn(
+                        "rounded px-1.5 py-1 font-mono text-[10px] border",
+                        systemLoadRefreshMs === ms ? "border-primary bg-primary/15 text-primary" : "border-border hover:bg-secondary",
+                      )}
+                    >
+                      {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
+                    </button>
+                  ))}
+                </div>
+                {floatPos && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatPos(null);
+                      setTelemetryMenuOpen(false);
+                    }}
+                    className="mb-1 w-full rounded px-2 py-1 text-left text-[11px] hover:bg-secondary"
+                  >
+                    Dock to Top Right
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setTelemetryMenuOpen(false);
+                    try {
+                      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+                      new WebviewWindow(`telemetry-${Date.now()}`, {
+                        url: "/#/telemetry-widget",
+                        title: "DevHelper Telemetry",
+                        width: 340,
+                        height: 46,
+                        decorations: false,
+                        alwaysOnTop: true,
+                        resizable: false,
+                      });
+                    } catch {
+                      window.open(`${window.location.origin}/#/telemetry-widget`, "_blank", "width=340,height=60");
+                    }
+                  }}
+                  className="mb-1 w-full rounded px-2 py-1 text-left text-[11px] text-primary hover:bg-secondary"
+                >
+                  Pop Out (Desktop Widget)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTelemetryMenuOpen(false);
+                    setFloatPos(null);
+                    toggleTopTelemetry();
+                  }}
+                  className="w-full rounded px-2 py-1 text-left text-[11px] text-rose-400 hover:bg-secondary"
+                >
+                  Disable Telemetry
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="hidden items-center gap-1 md:flex">
           <Columns2 className={cn("size-3.5", splitToolId ? "text-primary" : "text-muted-foreground")} />

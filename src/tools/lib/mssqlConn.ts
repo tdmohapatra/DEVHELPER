@@ -94,19 +94,67 @@ export function formatServerAddress(host: string, instance?: string): string {
 }
 
 /**
- * Split `key=value;key=value` respecting quoted values.
+ * Split `key=value;key=value` respecting quoted (`"..."`, `'...'`) and braced (`{...}`) values.
  *
  * Each entry is `[normalized key, value, key as written]`. The original spelling
  * is kept so a message about a dropped key names it the way the user typed it.
  */
 function adoPairs(text: string): [string, string, string][] {
+  const segments: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let inBraces = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        if (text[i + 1] === quote) {
+          current += text[++i];
+        } else {
+          quote = null;
+        }
+      }
+    } else if (inBraces) {
+      current += ch;
+      if (ch === "}") {
+        if (text[i + 1] === "}") {
+          current += text[++i];
+        } else {
+          inBraces = false;
+        }
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === "{") {
+      inBraces = true;
+      current += ch;
+    } else if (ch === ";") {
+      segments.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current) segments.push(current);
+
   const pairs: [string, string, string][] = [];
-  for (const segment of text.split(";")) {
+  for (const segment of segments) {
     const eq = segment.indexOf("=");
     if (eq < 0) continue;
     const raw = segment.slice(0, eq).trim();
     const key = raw.toLowerCase();
-    const value = segment.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+    const rawVal = segment.slice(eq + 1).trim();
+    let value = rawVal;
+    if (rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"')) {
+      value = rawVal.slice(1, -1).replace(/""/g, '"');
+    } else if (rawVal.length >= 2 && rawVal.startsWith("'") && rawVal.endsWith("'")) {
+      value = rawVal.slice(1, -1).replace(/''/g, "'");
+    } else if (rawVal.length >= 2 && rawVal.startsWith("{") && rawVal.endsWith("}")) {
+      value = rawVal.slice(1, -1).replace(/}}/g, "}");
+    }
     if (key) pairs.push([key, value, raw]);
   }
   return pairs;

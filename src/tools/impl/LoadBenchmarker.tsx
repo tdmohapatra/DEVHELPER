@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { BarChart3, Play, Square, Download, Activity, Zap, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
@@ -66,7 +66,8 @@ const PRESETS: BenchmarkPreset[] = [
 ];
 
 export function LoadBenchmarker() {
-  const savedRequests = useApiStore((s) => Object.values(s.requests));
+  const requestsMap = useApiStore((s) => s.requests);
+  const savedRequests = useMemo(() => Object.values(requestsMap), [requestsMap]);
   const { setToolSnapshot, recordAudit, executionMode } = usePlatformStore();
 
   const [name, setName] = useState("API Baseline Load Test");

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileText, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
+import { Download, FileText, Play, Pause, RotateCcw, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import { ToolShell } from "@/components/ToolShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import MonacoEditor from "@/components/MonacoEditor";
+import { ResizableSplitPane } from "@/components/ui/resizable-split";
 import { toast } from "@/components/ui/toast";
 import { aiChat } from "@/lib/ai";
 import { useAiStore } from "@/stores/useAiStore";
@@ -60,6 +61,10 @@ export function DiagramStudio() {
   const [aiPrompt, setAiPrompt] = useState("");
   const [loadingAi, setLoadingAi] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [animateFlow, setAnimateFlow] = useState(true);
+  const [selectedNode, setSelectedNode] = useState<string | null>(null);
+  const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const dragRef = useRef<{ node: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
@@ -80,16 +85,69 @@ export function DiagramStudio() {
   }, [title, parsed.nodes.length, parsed.edges.length, code, setToolSnapshot]);
 
   const layout = useMemo(() => {
-    const cols = 3;
-    const positions = new Map<string, { x: number; y: number }>();
-    parsed.nodes.forEach((n, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      positions.set(n, { x: 40 + col * 240, y: 40 + row * 115 });
+    const inDeg = new Map<string, number>();
+    const adj = new Map<string, string[]>();
+    parsed.nodes.forEach((n) => {
+      inDeg.set(n, 0);
+      adj.set(n, []);
     });
-    const rows = Math.max(1, Math.ceil(parsed.nodes.length / cols));
-    return { positions, width: Math.max(760, cols * 240 + 40), height: Math.max(360, rows * 115 + 60) };
-  }, [parsed.nodes]);
+    parsed.edges.forEach((e) => {
+      adj.get(e.from)?.push(e.to);
+      inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1);
+    });
+
+    const layerOf = new Map<string, number>();
+    const queue = parsed.nodes.filter((n) => (inDeg.get(n) ?? 0) === 0);
+    if (queue.length === 0 && parsed.nodes.length > 0) queue.push(parsed.nodes[0]);
+    const visited = new Set<string>(queue);
+    queue.forEach((n) => layerOf.set(n, 0));
+
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const curL = layerOf.get(cur) ?? 0;
+      for (const nxt of adj.get(cur) ?? []) {
+        layerOf.set(nxt, Math.max(layerOf.get(nxt) ?? 0, curL + 1));
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    parsed.nodes.forEach((n) => {
+      if (!layerOf.has(n)) layerOf.set(n, 0);
+    });
+
+    const byLayer = new Map<number, string[]>();
+    parsed.nodes.forEach((n) => {
+      const l = layerOf.get(n) ?? 0;
+      if (!byLayer.has(l)) byLayer.set(l, []);
+      byLayer.get(l)!.push(n);
+    });
+
+    const positions = new Map<string, { x: number; y: number }>();
+    let maxCol = 0;
+    let maxRow = 0;
+    for (const [col, list] of byLayer.entries()) {
+      maxCol = Math.max(maxCol, col);
+      maxRow = Math.max(maxRow, list.length);
+      list.forEach((n, row) => {
+        positions.set(n, customPositions[n] ?? { x: 40 + col * 250, y: 40 + row * 105 });
+      });
+    }
+    return {
+      positions,
+      width: Math.max(780, (maxCol + 1) * 250 + 60),
+      height: Math.max(380, maxRow * 105 + 60),
+    };
+  }, [parsed.nodes, parsed.edges, customPositions]);
+
+  const nodeStyle = (name: string) => {
+    const low = name.toLowerCase();
+    if (/db|sql|postgres|mysql|mongo|redis|cache|store/.test(low)) return { stroke: "#10b981", badge: "#065f46", tag: "DATA" };
+    if (/kafka|queue|rabbit|nats|bus|event|worker/.test(low)) return { stroke: "#f59e0b", badge: "#78350f", tag: "STREAM" };
+    if (/client|web|ui|mobile|browser|user/.test(low)) return { stroke: "#a855f7", badge: "#581c87", tag: "CLIENT" };
+    return { stroke: "#38bdf8", badge: "#0c4a6e", tag: "SERVICE" };
+  };
 
   const generateWithAi = async () => {
     if (!aiPrompt.trim()) return;
@@ -201,75 +259,175 @@ export function DiagramStudio() {
           </Button>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-12">
-          <div className="lg:col-span-5 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold">Mermaid Definition</span>
-              <Badge variant="outline">{parsed.nodes.length} nodes · {parsed.edges.length} links</Badge>
-            </div>
-            <Textarea mono value={code} onChange={(e) => setCode(e.target.value)} className="h-[430px] text-xs" />
-          </div>
-
-          <div className="lg:col-span-7 flex flex-col rounded-lg border border-border bg-slate-950/90 overflow-hidden">
-            <div className="flex items-center justify-between border-b border-border/60 px-3 py-2 text-xs text-slate-300">
-              <span className="font-medium truncate">{title}</span>
-              <div className="flex items-center gap-1">
-                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setZoom((z) => Math.max(0.5, z - 0.15))}>
-                  <ZoomOut className="size-3.5" />
-                </Button>
-                <span className="w-10 text-center font-mono">{Math.round(zoom * 100)}%</span>
-                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setZoom((z) => Math.min(2, z + 0.15))}>
-                  <ZoomIn className="size-3.5" />
-                </Button>
+        <ResizableSplitPane
+          initialLeftPct={40}
+          minPct={25}
+          maxPct={70}
+          left={
+            <div className="flex h-full min-h-[430px] flex-col gap-2 pr-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold">Mermaid Definition</span>
+                <Badge variant="outline">{parsed.nodes.length} nodes · {parsed.edges.length} links</Badge>
+              </div>
+              <div className="min-h-[400px] flex-1 overflow-hidden rounded-lg border border-border">
+                <MonacoEditor value={code} onChange={(v) => setCode(v)} language="markdown" className="h-[420px]" />
               </div>
             </div>
-            <div className="min-h-[390px] flex-1 overflow-auto p-3">
-              <svg
-                ref={svgRef}
-                width={layout.width * zoom}
-                height={layout.height * zoom}
-                viewBox={`0 0 ${layout.width} ${layout.height}`}
-                xmlns="http://www.w3.org/2000/svg"
+          }
+          right={
+            <div className="flex h-full min-h-[430px] flex-col overflow-hidden rounded-lg border border-border bg-slate-950/95">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2 text-xs text-slate-300">
+                <span className="truncate font-medium">{title}</span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={animateFlow ? "secondary" : "ghost"}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => setAnimateFlow((v) => !v)}
+                    title="Toggle animated data flow pulses"
+                  >
+                    {animateFlow ? <Pause className="mr-1 size-3" /> : <Play className="mr-1 size-3" />}
+                    Flow
+                  </Button>
+                  {Object.keys(customPositions).length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => setCustomPositions({})}
+                      title="Reset dragged node positions"
+                    >
+                      <RotateCcw className="mr-1 size-3" /> Reset
+                    </Button>
+                  )}
+                  <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setZoom((z) => Math.max(0.5, z - 0.15))}>
+                    <ZoomOut className="size-3.5" />
+                  </Button>
+                  <span className="w-10 text-center font-mono">{Math.round(zoom * 100)}%</span>
+                  <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setZoom((z) => Math.min(2, z + 0.15))}>
+                    <ZoomIn className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+              <div
+                className="min-h-[390px] flex-1 overflow-auto p-3"
+                onMouseMove={(e) => {
+                  const d = dragRef.current;
+                  if (!d) return;
+                  const dx = (e.clientX - d.startX) / zoom;
+                  const dy = (e.clientY - d.startY) / zoom;
+                  setCustomPositions((prev) => ({
+                    ...prev,
+                    [d.node]: { x: Math.max(10, Math.round(d.origX + dx)), y: Math.max(10, Math.round(d.origY + dy)) },
+                  }));
+                }}
+                onMouseUp={() => { dragRef.current = null; }}
+                onMouseLeave={() => { dragRef.current = null; }}
+                onClick={() => setSelectedNode(null)}
               >
-                <defs>
-                  <marker id="dh-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-                    <polygon points="0 0, 10 3.5, 0 7" fill="#38bdf8" />
-                  </marker>
-                </defs>
-                {parsed.edges.map((e, i) => {
-                  const p1 = layout.positions.get(e.from);
-                  const p2 = layout.positions.get(e.to);
-                  if (!p1 || !p2) return null;
-                  const x1 = p1.x + 85;
-                  const y1 = p1.y + 24;
-                  const x2 = p2.x + 85;
-                  const y2 = p2.y + 24;
-                  return (
-                    <g key={i}>
-                      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#38bdf8" strokeWidth="2" markerEnd="url(#dh-arrow)" />
-                      {e.label && (
-                        <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 6} fill="#cbd5e1" fontSize="11" textAnchor="middle">
-                          {e.label}
+                <svg
+                  ref={svgRef}
+                  width={layout.width * zoom}
+                  height={layout.height * zoom}
+                  viewBox={`0 0 ${layout.width} ${layout.height}`}
+                  xmlns="http://www.w3.org/2000/svg"
+                >
+                  <defs>
+                    <pattern id="dh-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+                      <circle cx="1" cy="1" r="1" fill="#1e293b" />
+                    </pattern>
+                    <marker id="dh-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+                      <polygon points="0 0, 10 3.5, 0 7" fill="#38bdf8" />
+                    </marker>
+                    <filter id="dh-glow">
+                      <feGaussianBlur stdDeviation="2.5" result="blur" />
+                      <feMerge>
+                        <feMergeNode in="blur" />
+                        <feMergeNode in="SourceGraphic" />
+                      </feMerge>
+                    </filter>
+                  </defs>
+                  <rect width="100%" height="100%" fill="url(#dh-grid)" />
+                  {parsed.edges.map((e, i) => {
+                    const p1 = layout.positions.get(e.from);
+                    const p2 = layout.positions.get(e.to);
+                    if (!p1 || !p2) return null;
+                    const x1 = p1.x + 170;
+                    const y1 = p1.y + 26;
+                    const x2 = p2.x;
+                    const y2 = p2.y + 26;
+                    const dx = Math.max(50, Math.abs(x2 - x1) * 0.45);
+                    const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                    const isHighlighted = !selectedNode || selectedNode === e.from || selectedNode === e.to;
+                    return (
+                      <g key={i} opacity={isHighlighted ? 1 : 0.2}>
+                        <path
+                          id={`dh-edge-${i}`}
+                          d={pathD}
+                          fill="none"
+                          stroke="#38bdf8"
+                          strokeWidth={isHighlighted && selectedNode ? "2.5" : "1.75"}
+                          strokeDasharray={animateFlow ? "6 4" : undefined}
+                          markerEnd="url(#dh-arrow)"
+                        />
+                        {animateFlow && isHighlighted && (
+                          <circle r="3.5" fill="#38bdf8" filter="url(#dh-glow)">
+                            <animateMotion dur="2.2s" repeatCount="indefinite" path={pathD} />
+                          </circle>
+                        )}
+                        {e.label && (
+                          <g transform={`translate(${(x1 + x2) / 2}, ${(y1 + y2) / 2 - 8})`}>
+                            <rect x="-36" y="-10" width="72" height="16" rx="4" fill="#0f172a" stroke="#334155" strokeWidth="0.8" />
+                            <text fill="#cbd5e1" fontSize="10" textAnchor="middle" y="2">
+                              {e.label.slice(0, 14)}
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    );
+                  })}
+                  {parsed.nodes.map((node) => {
+                    const pos = layout.positions.get(node)!;
+                    const st = nodeStyle(node);
+                    const active = selectedNode === node;
+                    return (
+                      <g
+                        key={node}
+                        transform={`translate(${pos.x},${pos.y})`}
+                        className="cursor-grab active:cursor-grabbing"
+                        onMouseDown={(ev) => {
+                          ev.stopPropagation();
+                          dragRef.current = { node, startX: ev.clientX, startY: ev.clientY, origX: pos.x, origY: pos.y };
+                        }}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setSelectedNode((prev) => (prev === node ? null : node));
+                        }}
+                      >
+                        <rect
+                          width="170"
+                          height="52"
+                          rx="10"
+                          fill="#0f172a"
+                          stroke={st.stroke}
+                          strokeWidth={active ? "2.5" : "1.5"}
+                          filter={active ? "url(#dh-glow)" : undefined}
+                        />
+                        <rect x="8" y="7" width="46" height="13" rx="3" fill={st.badge} />
+                        <text x="31" y="16" fill="#e2e8f0" fontSize="8" fontWeight="700" textAnchor="middle">
+                          {st.tag}
                         </text>
-                      )}
-                    </g>
-                  );
-                })}
-                {parsed.nodes.map((node) => {
-                  const pos = layout.positions.get(node)!;
-                  return (
-                    <g key={node} transform={`translate(${pos.x},${pos.y})`}>
-                      <rect width="170" height="48" rx="8" fill="#1e293b" stroke="#6366f1" strokeWidth="1.5" />
-                      <text x="85" y="29" fill="#f8fafc" fontSize="12" fontWeight="600" textAnchor="middle">
-                        {node.slice(0, 22)}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
+                        <text x="85" y="36" fill="#f8fafc" fontSize="11.5" fontWeight="600" textAnchor="middle">
+                          {node.slice(0, 22)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
             </div>
-          </div>
-        </div>
+          }
+        />
       </div>
     </ToolShell>
   );

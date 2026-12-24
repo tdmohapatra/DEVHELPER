@@ -136,7 +136,7 @@ const ACTION_GROUPS: { title: string; kinds: StepKind[] }[] = [
 
 export function BrowserAutomationTool() {
   const openTool = useAppStore((s) => s.openTool);
-  const { dispatchHandoff, setContextualAiOpen, setAiDrawerPromptDraft, setToolSnapshot } =
+  const { dispatchHandoff, consumeHandoff, setContextualAiOpen, setAiDrawerPromptDraft, setToolSnapshot } =
     usePlatformStore();
 
   const [browsers, setBrowsers] = useState<DetectedBrowser[]>([]);
@@ -153,6 +153,7 @@ export function BrowserAutomationTool() {
   const [leftOpen, setLeftOpen] = useState(true);
   const [leftTab, setLeftTab] = useState<LeftTab>("flows");
   const [rightTab, setRightTab] = useState<RightTab>("response");
+  const [activeActionGroup, setActiveActionGroup] = useState<string>(ACTION_GROUPS[0].title);
 
   const [runs, setRuns] = useState<AutomationRunResult[]>([]);
   const [activeRun, setActiveRun] = useState<AutomationRunResult | null>(null);
@@ -231,6 +232,28 @@ export function BrowserAutomationTool() {
       // ignore initial probe error
     }
   }, [selectedBrowserPath]);
+
+  useEffect(() => {
+    const h = consumeHandoff("open-url");
+    if (h && h.kind === "open-url" && h.url) {
+      setFlow((f) => ({ ...f, startUrl: h.url }));
+      toast.success(`Loaded URL into Automation Studio: ${h.url}`);
+      return;
+    }
+    const api = consumeHandoff("api-request");
+    if (api && api.kind === "api-request" && api.url) {
+      const cap = createEmptyStep("capture_network");
+      cap.value = api.url;
+      cap.label = `Capture ${api.method} ${api.url}`;
+      setFlow((f) => ({
+        ...f,
+        name: `API Flow: ${api.method}`,
+        startUrl: api.url,
+        steps: [...f.steps, cap],
+      }));
+      toast.success(`Added capture_network step for ${api.url}`);
+    }
+  }, [consumeHandoff]);
 
   useEffect(() => {
     void loadAll();
@@ -1259,30 +1282,45 @@ export function BrowserAutomationTool() {
               )}
             </div>
 
-            {/* Clean Grouped "+ Add Action" Footer Bar */}
-            <div className="border-t border-border bg-card/40 p-2.5 space-y-1.5">
-              {ACTION_GROUPS.map((grp) => (
-                <div key={grp.title} className="flex flex-wrap items-center gap-1">
-                  <span className="w-28 shrink-0 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    + {grp.title}
-                  </span>
-                  {grp.kinds.map((k) => {
-                    const meta = STEP_KINDS.find((x) => x.kind === k)!;
-                    return (
-                      <Button
-                        key={k}
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-2 text-[10px]"
-                        title={meta.hint}
-                        onClick={() => addStep(k)}
-                      >
-                        {meta.label}
-                      </Button>
-                    );
-                  })}
-                </div>
-              ))}
+            {/* Compact Tabbed "+ Add Action" Footer Bar */}
+            <div className="border-t border-border bg-card/50 p-2 space-y-2">
+              <div className="flex flex-wrap items-center gap-1 border-b border-border/60 pb-1.5">
+                <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  + Add Step:
+                </span>
+                {ACTION_GROUPS.map((grp) => (
+                  <button
+                    key={grp.title}
+                    type="button"
+                    onClick={() => setActiveActionGroup(grp.title)}
+                    className={cn(
+                      "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                      activeActionGroup === grp.title
+                        ? "bg-primary/15 text-primary"
+                        : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+                    )}
+                  >
+                    {grp.title}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(ACTION_GROUPS.find((g) => g.title === activeActionGroup) ?? ACTION_GROUPS[0]).kinds.map((k) => {
+                  const meta = STEP_KINDS.find((x) => x.kind === k)!;
+                  return (
+                    <Button
+                      key={k}
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-[11px]"
+                      title={meta.hint}
+                      onClick={() => addStep(k)}
+                    >
+                      <Plus className="mr-1 size-3 text-primary" /> {meta.label}
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
           </section>
 

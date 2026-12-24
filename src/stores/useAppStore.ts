@@ -3,7 +3,7 @@ import { persist } from "zustand/middleware";
 
 export type Theme = "dark" | "light";
 export type DensityMode = "comfortable" | "compact";
-export type ThemePreset = "default" | "midnight" | "tokyo-night" | "nord" | "high-contrast" | "cyber-neon";
+export type ThemePreset = "default" | "midnight" | "tokyo-night" | "nord" | "high-contrast" | "cyber-neon" | "apple-glass";
 export type AccentColor = "default" | "blue" | "emerald" | "violet" | "amber" | "rose";
 export type CodeFontSize = 12 | 13 | 14 | 16;
 
@@ -41,6 +41,11 @@ interface AppState {
   accentColor: AccentColor;
   codeFontSize: CodeFontSize;
   reduceMotion: boolean;
+  showTopTelemetry: boolean;
+  telemetryRefreshMs: number;
+  networkRefreshMs: number;
+  systemLoadRefreshMs: number;
+  appOpenCount: number;
   favorites: string[];
   recent: string[]; // most-recent first
   view: View;
@@ -69,6 +74,11 @@ interface AppState {
   setAccentColor: (a: AccentColor) => void;
   setCodeFontSize: (s: CodeFontSize) => void;
   setReduceMotion: (r: boolean) => void;
+  toggleTopTelemetry: () => void;
+  setTelemetryRefreshMs: (ms: number) => void;
+  setNetworkRefreshMs: (ms: number) => void;
+  setSystemLoadRefreshMs: (ms: number) => void;
+  incrementAppOpenCount: () => void;
   toggleCategoryVisibility: (catId: string) => void;
   showAllCategories: () => void;
   toggleToolVisibility: (toolId: string) => void;
@@ -126,6 +136,11 @@ export const useAppStore = create<AppState>()(
       accentColor: "default",
       codeFontSize: 13,
       reduceMotion: false,
+      showTopTelemetry: true,
+      telemetryRefreshMs: 1000,
+      networkRefreshMs: 2000,
+      systemLoadRefreshMs: 2000,
+      appOpenCount: 0,
       favorites: [],
       recent: [],
       view: { kind: "dashboard" },
@@ -184,6 +199,11 @@ export const useAppStore = create<AppState>()(
             : [...s.hiddenCategories, catId],
         })),
       showAllCategories: () => set({ hiddenCategories: [] }),
+      toggleTopTelemetry: () => set((s) => ({ showTopTelemetry: !s.showTopTelemetry })),
+      setTelemetryRefreshMs: (telemetryRefreshMs) => set({ telemetryRefreshMs }),
+      setNetworkRefreshMs: (networkRefreshMs) => set({ networkRefreshMs }),
+      setSystemLoadRefreshMs: (systemLoadRefreshMs) => set({ systemLoadRefreshMs }),
+      incrementAppOpenCount: () => set((s) => ({ appOpenCount: s.appOpenCount + 1 })),
       toggleToolVisibility: (toolId) =>
         set((s) => ({
           hiddenTools: s.hiddenTools.includes(toolId)

@@ -29,6 +29,8 @@ export function Settings() {
   const setCodeFontSize = useAppStore((s) => s.setCodeFontSize);
   const reduceMotion = useAppStore((s) => s.reduceMotion);
   const setReduceMotion = useAppStore((s) => s.setReduceMotion);
+  const showTopTelemetry = useAppStore((s) => s.showTopTelemetry);
+  const toggleTopTelemetry = useAppStore((s) => s.toggleTopTelemetry);
   const hiddenCategories = useAppStore((s) => s.hiddenCategories);
   const toggleCategoryVisibility = useAppStore((s) => s.toggleCategoryVisibility);
   const hiddenTools = useAppStore((s) => s.hiddenTools);
@@ -159,6 +161,7 @@ export function Settings() {
                 ["nord", "Nord"],
                 ["high-contrast", "High Contrast"],
                 ["cyber-neon", "Cyber Neon"],
+                ["apple-glass", "macOS / iOS Glass"],
               ] as [ThemePreset, string][]
             ).map(([id, label]) => (
               <Button key={id} size="sm" variant={themePreset === id ? "default" : "outline"} onClick={() => setThemePreset(id)}>
@@ -182,6 +185,12 @@ export function Settings() {
                 {label}
               </Button>
             ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground mr-1">Top Telemetry &amp; Edge:</span>
+            <Button size="sm" variant={showTopTelemetry ? "default" : "outline"} onClick={toggleTopTelemetry}>
+              {showTopTelemetry ? "Enabled" : "Disabled"}
+            </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground mr-1">Density:</span>

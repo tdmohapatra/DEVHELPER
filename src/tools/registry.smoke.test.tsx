@@ -63,7 +63,7 @@ beforeAll(() => {
 
 describe("Tool Registry Integrity & 96-Tool Smoke Suite", () => {
   it("registers all 96 tools with unique ids, unique routes, valid categories, and hover capabilities", () => {
-    expect(TOOLS.length).toBe(96);
+    expect(TOOLS.length).toBe(98);
     const ids = new Set(TOOLS.map((t) => t.id));
     const routes = new Set(TOOLS.map((t) => t.route));
     const validCategories = new Set<string>(CATEGORIES.map((c) => c.id));
