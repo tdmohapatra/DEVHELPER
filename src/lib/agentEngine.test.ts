@@ -1,5 +1,15 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { executeTaskPlan, planTask, selectCandidateTools, suggestNextActions } from "./agentEngine";
+import {
+  clearRecentActions,
+  dryRunTaskPlan,
+  executeTaskPlan,
+  isBlockedSsrfUrl,
+  planTask,
+  recordRecentAction,
+  selectCandidateTools,
+  splitClausesSafe,
+  suggestNextActions,
+} from "./agentEngine";
 import { usePlatformStore } from "@/stores/usePlatformStore";
 
 describe("agentEngine", () => {
@@ -79,5 +89,49 @@ describe("agentEngine", () => {
     expect(recRes[0]?.ok).toBe(true);
     expect(Array.isArray(recRes[0]?.output)).toBe(true);
     expect((recRes[0]?.output as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it("verifies step outcomes and supports AbortSignal cancellation", async () => {
+    const plan = await planTask("generate 3 guids", "offline");
+    const statuses: string[] = [];
+    const res = await executeTaskPlan(plan, { onStatus: (s) => statuses.push(s) });
+    expect(res[0]?.verification?.status).toBe("verified");
+    expect(statuses).toContain("running");
+    expect(statuses).toContain("verifying");
+    expect(statuses[statuses.length - 1]).toBe("completed");
+
+    const controller = new AbortController();
+    controller.abort();
+    const cancelledRes = await executeTaskPlan(plan, { signal: controller.signal });
+    expect(cancelledRes[0]?.ok).toBe(false);
+    expect(cancelledRes[0]?.detail).toMatch(/Cancelled/i);
+  });
+
+  it("handles quote-safe splitting, SSRF blocking, and dry-run preview", async () => {
+    expect(splitClausesSafe("open json formatter and fill 'research and development' in input")).toEqual([
+      "open json formatter",
+      "fill 'research and development' in input",
+    ]);
+
+    expect(isBlockedSsrfUrl("http://127.0.0.1:8080/admin")).toBe(true);
+    expect(isBlockedSsrfUrl("http://169.254.169.254/latest/meta-data")).toBe(true);
+    expect(isBlockedSsrfUrl("http://192.168.1.1")).toBe(true);
+    expect(isBlockedSsrfUrl("https://api.github.com/zen")).toBe(false);
+
+    const plan = await planTask("fetch https://api.github.com/zen", "offline");
+    const preview = dryRunTaskPlan(plan);
+    expect(preview[0]).toMatchObject({ toolId: "net.http_get", externalNetwork: true, permission: "read" });
+
+    const wx1 = await planTask("check balasore weather", "offline");
+    expect(wx1.steps[0]).toMatchObject({ tool: "net.weather", args: { city: "balasore" } });
+    const wx2 = await planTask("get live weather of bangalore", "offline");
+    expect(wx2.steps[0]).toMatchObject({ tool: "net.weather", args: { city: "bangalore" } });
+
+    clearRecentActions();
+    recordRecentAction({ input: "check balasore weather", tool: "net.weather", args: { city: "balasore" }, at: Date.now() });
+    const repeatPlan = await planTask("again", "offline");
+    expect(repeatPlan.steps[0]).toMatchObject({ tool: "net.weather", args: { city: "balasore" } });
+    const followUp = await planTask("what about delhi?", "offline");
+    expect(followUp.steps[0]).toMatchObject({ tool: "net.weather", args: { city: "delhi" } });
   });
 });

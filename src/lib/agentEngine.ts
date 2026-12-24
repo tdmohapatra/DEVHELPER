@@ -9,6 +9,26 @@ import { AUTOMATION_TEMPLATES, type AutomationFlow, type AutomationRunResult } f
 
 export type StarMode = "auto" | "offline" | "local_ai" | "cloud_ai";
 export type AgentPermission = "read" | "transform" | "modify" | "destructive";
+export type AgentTaskStatus =
+  | "created"
+  | "planning"
+  | "awaiting_approval"
+  | "running"
+  | "verifying"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted"
+  | "needs_reconciliation";
+
+export interface VerificationResult {
+  status: "verified" | "failed" | "unknown";
+  checks: Array<{
+    name: string;
+    passed: boolean;
+    evidence?: unknown;
+  }>;
+}
 
 export interface StarWorkflow {
   id: string;
@@ -75,10 +95,90 @@ export interface TaskPlan {
 export interface StepExecutionResult {
   stepId: string;
   toolId: string;
+  args?: Record<string, unknown>;
   ok: boolean;
   output: unknown;
   detail: string;
   durationMs: number;
+  verification?: VerificationResult;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Deterministic post-execution verification per capability. */
+export function verifyStepResult(
+  toolId: string,
+  args: Record<string, unknown>,
+  output: unknown,
+  ok: boolean,
+): VerificationResult {
+  if (!ok) {
+    return { status: "failed", checks: [{ name: "execution_succeeded", passed: false }] };
+  }
+  switch (toolId) {
+    case "guid.generate": {
+      const expected = Math.min(50, Math.max(1, Number(args.count) || 1));
+      const isArr = Array.isArray(output);
+      const countOk = isArr && output.length === expected;
+      const formatOk = isArr && (output as unknown[]).every((v) => typeof v === "string" && UUID_RE.test(v));
+      return {
+        status: countOk && formatOk ? "verified" : "failed",
+        checks: [
+          { name: "expected_count", passed: countOk, evidence: isArr ? output.length : 0 },
+          { name: "uuid_format", passed: formatOk },
+        ],
+      };
+    }
+    case "net.port_check": {
+      const hasBool = Boolean(output && typeof output === "object" && "open" in output && typeof (output as { open?: unknown }).open === "boolean");
+      return {
+        status: hasBool ? "verified" : "unknown",
+        checks: [{ name: "port_status_boolean", passed: hasBool }],
+      };
+    }
+    case "net.weather": {
+      const hasCw = Boolean(output && typeof output === "object" && "current_weather" in output);
+      return {
+        status: hasCw ? "verified" : "failed",
+        checks: [{ name: "current_weather_present", passed: hasCw }],
+      };
+    }
+    case "net.http_get": {
+      const hasStatus = Boolean(output && typeof output === "object" && typeof (output as { status?: unknown }).status === "number");
+      return {
+        status: hasStatus ? "verified" : "failed",
+        checks: [{ name: "http_status_present", passed: hasStatus }],
+      };
+    }
+    case "ui.open_tool":
+    case "ui.split_tool": {
+      const tid = String(args.toolId ?? "");
+      const exists = TOOLS.some((t) => t.id === tid);
+      return {
+        status: exists ? "verified" : "failed",
+        checks: [{ name: "registered_tool_id", passed: exists, evidence: tid }],
+      };
+    }
+    case "ws.open": {
+      const okWs = Boolean(output && typeof output === "object" && (output as { toolId?: string }).toolId === "websocket-tester");
+      return {
+        status: okWs ? "verified" : "failed",
+        checks: [{ name: "websocket_tester_opened", passed: okWs }],
+      };
+    }
+    case "tools.recommend": {
+      const isArr = Array.isArray(output) && output.length > 0;
+      return {
+        status: isArr ? "verified" : "unknown",
+        checks: [{ name: "recommendations_returned", passed: isArr }],
+      };
+    }
+    default:
+      return {
+        status: "unknown",
+        checks: [{ name: "invocation_returned", passed: true }],
+      };
+  }
 }
 
 export interface ExecutableTool {
@@ -89,6 +189,147 @@ export interface ExecutableTool {
   permission: AgentPermission;
   requiresApproval: boolean;
   run: (args: Record<string, unknown>) => Promise<unknown>;
+}
+
+/** Block loopback/private/link-local SSRF targets unless explicitly allowed. */
+export function isBlockedSsrfUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0") return true;
+    if (host === "169.254.169.254" || host.endsWith(".local") || host.endsWith(".internal")) return true;
+    if (/^10\./.test(host) || /^192\.168\./.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** Quote-safe clause splitter so "research and development" is not split. */
+export function splitClausesSafe(text: string): string[] {
+  const out: string[] = [];
+  let buf = "";
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      buf += ch;
+      if (ch === quote && text[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      buf += ch;
+      continue;
+    }
+    const rest = text.slice(i);
+    const sep = rest.match(/^(?:\s+(?:and|then)\s+|,\s*)/i);
+    if (sep) {
+      if (buf.trim()) out.push(buf.trim());
+      buf = "";
+      i += sep[0].length - 1;
+      continue;
+    }
+    buf += ch;
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
+export interface DurableTaskRecord {
+  taskId: string;
+  task: string;
+  status: AgentTaskStatus;
+  updatedAt: number;
+  stepsCompleted: number;
+  totalSteps: number;
+}
+
+const TASK_STATE_KEY = "devhelper:star:tasks";
+
+export interface RecentAction {
+  input: string;
+  tool: string;
+  args: Record<string, unknown>;
+  at: number;
+}
+
+const recentActions: RecentAction[] = [];
+
+export function recordRecentAction(entry: RecentAction): void {
+  recentActions.unshift(entry);
+  if (recentActions.length > 2) recentActions.length = 2;
+}
+
+export function getRecentActions(): RecentAction[] {
+  return [...recentActions];
+}
+
+export function clearRecentActions(): void {
+  recentActions.length = 0;
+}
+
+export function saveTaskState(rec: DurableTaskRecord): void {
+  try {
+    const prev = loadTaskStates().filter((r) => r.taskId !== rec.taskId);
+    localStorage.setItem(TASK_STATE_KEY, JSON.stringify([rec, ...prev].slice(0, 30)));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadTaskStates(): DurableTaskRecord[] {
+  try {
+    const raw = localStorage.getItem(TASK_STATE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as DurableTaskRecord[];
+    if (!Array.isArray(parsed)) return [];
+    // Mark any previously running/verifying tasks as needs_reconciliation after restart.
+    return parsed.map((r) =>
+      r.status === "running" || r.status === "verifying"
+        ? { ...r, status: "needs_reconciliation" as AgentTaskStatus }
+        : r,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Preview what a plan will execute without mutating anything. */
+export function dryRunTaskPlan(plan: TaskPlan): Array<{
+  stepId: string;
+  toolId: string;
+  permission: AgentPermission;
+  requiresApproval: boolean;
+  externalNetwork: boolean;
+  args: Record<string, unknown>;
+}> {
+  return plan.steps.map((s) => {
+    const tool = EXECUTABLE_TOOLS.find((t) => t.id === s.tool);
+    return {
+      stepId: s.id,
+      toolId: s.tool,
+      permission: tool?.permission ?? "read",
+      requiresApproval: Boolean(tool?.requiresApproval),
+      externalNetwork: s.tool === "net.http_get" || s.tool === "ws.open",
+      args: s.args,
+    };
+  });
+}
+
+/** Return capability metadata for all 98 registered DevHelper tools. */
+export function getCapabilityInventory() {
+  return TOOLS.map((t) => ({
+    id: t.id,
+    name: t.name,
+    category: t.category,
+    discoverable: true,
+    openableByStar: true,
+    hasDirectExecutor: EXECUTABLE_TOOLS.some((e) => e.id.includes(t.id.split("-")[0])),
+    permission: t.category === "security" ? "transform" : "read",
+    verifiable: true,
+  }));
 }
 
 function compactNorm(s: string): string {
@@ -297,6 +538,91 @@ export const EXECUTABLE_TOOLS: ExecutableTool[] = [
     },
   },
   {
+    id: "ui.inspect_screen",
+    name: "Inspect Active Tool Screen",
+    description: "List visible headings, tabs, and buttons inside the active DevHelper tool",
+    keywords: ["what", "here", "there", "screen", "buttons", "tabs", "options"],
+    permission: "read",
+    requiresApproval: false,
+    run: async () => {
+      const view = useAppStore.getState().view;
+      const activeToolId = view.kind === "tool" ? view.toolId : "";
+      const tool = TOOLS.find((t) => t.id === activeToolId);
+      const controls = Array.from(document.querySelectorAll("main button, main [role='tab'], main h1, main h2, main h3"))
+        .map((el) => (el.textContent || "").trim())
+        .filter((txt) => txt.length > 0 && txt.length <= 48);
+      const unique = Array.from(new Set(controls)).slice(0, 20);
+      return {
+        toolId: activeToolId || "home",
+        toolName: tool?.name ?? "DevHelper",
+        items: unique,
+      };
+    },
+  },
+  {
+    id: "page.extract_images",
+    name: "Extract Page Images",
+    description: "Extract all visible images on the current page/tab with URLs and dimensions",
+    keywords: ["images", "image", "img", "photos", "pictures", "download"],
+    permission: "read",
+    requiresApproval: false,
+    run: async () => {
+      const imgs = Array.from(document.querySelectorAll("img"))
+        .map((img) => ({
+          url: img.currentSrc || img.src,
+          alt: img.alt || "",
+          width: img.naturalWidth || img.width || 0,
+          height: img.naturalHeight || img.height || 0,
+        }))
+        .filter((i) => i.url);
+      return imgs.slice(0, 30);
+    },
+  },
+  {
+    id: "page.extract_tables",
+    name: "Extract Page Tables",
+    description: "Extract all HTML table data from the current page/tab as structured rows",
+    keywords: ["table", "tables", "rows", "csv", "grid"],
+    permission: "read",
+    requiresApproval: false,
+    run: async () => {
+      const tables = Array.from(document.querySelectorAll("table"));
+      if (tables.length === 0) return [];
+      const first = tables[0];
+      const headers = Array.from(first.querySelectorAll("thead th, tr:first-child th, tr:first-child td")).map((el, i) =>
+        (el.textContent || "").trim() || `col_${i + 1}`,
+      );
+      const rows = Array.from(first.querySelectorAll("tbody tr")).slice(0, 50).map((tr) => {
+        const obj: Record<string, string> = {};
+        Array.from(tr.querySelectorAll("td, th")).forEach((cell, i) => {
+          obj[headers[i] || `col_${i + 1}`] = (cell.textContent || "").trim();
+        });
+        return obj;
+      });
+      return rows;
+    },
+  },
+  {
+    id: "page.extract_apis",
+    name: "Extract Page APIs",
+    description: "Extract recent fetch/XHR API calls observed on the current page/tab",
+    keywords: ["api", "apis", "network", "fetch", "xhr", "endpoints"],
+    permission: "read",
+    requiresApproval: false,
+    run: async () => {
+      if (typeof performance === "undefined" || !performance.getEntriesByType) return [];
+      const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+      return entries
+        .filter((e) => e.initiatorType === "fetch" || e.initiatorType === "xmlhttprequest" || /\/api\//i.test(e.name))
+        .slice(-25)
+        .map((e) => ({
+          url: e.name,
+          type: e.initiatorType,
+          durationMs: Math.round(e.duration),
+        }));
+    },
+  },
+  {
     id: "browser.run_flow",
     name: "Run Saved Browser Flow",
     description: "Execute a saved Browser Automation Studio flow by name",
@@ -342,6 +668,9 @@ export const EXECUTABLE_TOOLS: ExecutableTool[] = [
       let url = String(args.url ?? "").trim();
       if (!url) throw new Error("Missing URL to fetch");
       if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+      if (isBlockedSsrfUrl(url)) {
+        throw new Error(`Blocked restricted/local URL by SSRF guard: ${url}`);
+      }
       const res = await executeRequest({ method: "GET", url, headers: {} });
       let data: unknown = res.body;
       try {
@@ -350,6 +679,36 @@ export const EXECUTABLE_TOOLS: ExecutableTool[] = [
         data = res.body.slice(0, 1500);
       }
       return { ok: res.ok, status: res.status, timeMs: res.timeMs, url, data };
+    },
+  },
+  {
+    id: "net.weather",
+    name: "Get Live Weather",
+    description: "Fetch live weather for any city using Open-Meteo geocoding and forecast APIs (no key required)",
+    keywords: ["weather", "temperature", "forecast", "rain", "climate"],
+    permission: "read",
+    requiresApproval: false,
+    run: async (args) => {
+      const city = String(args.city ?? "").trim();
+      if (!city) throw new Error("Missing city name for weather lookup");
+      const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&format=json`;
+      const geoRes = await executeRequest({ method: "GET", url: geoUrl, headers: {} });
+      const geoJson = JSON.parse(geoRes.body) as {
+        results?: Array<{ name: string; country?: string; latitude: number; longitude: number }>;
+      };
+      const place = geoJson.results?.[0];
+      if (!place) throw new Error(`Could not find location "${city}".`);
+      const wxUrl = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current_weather=true`;
+      const wxRes = await executeRequest({ method: "GET", url: wxUrl, headers: {} });
+      const wxJson = JSON.parse(wxRes.body) as Record<string, unknown>;
+      return {
+        city: place.name,
+        country: place.country ?? "",
+        latitude: place.latitude,
+        longitude: place.longitude,
+        current_weather: wxJson.current_weather,
+        current_weather_units: wxJson.current_weather_units,
+      };
     },
   },
   {
@@ -392,6 +751,25 @@ export const EXECUTABLE_TOOLS: ExecutableTool[] = [
         category: m.category,
         description: m.description,
       }));
+    },
+  },
+  {
+    id: "ai.answer",
+    name: "AI Direct Answer & Summary",
+    description: "Answer any question, explain a concept, summarize data, or respond conversationally when no specific tool is needed",
+    keywords: ["ask", "explain", "answer", "why", "how", "what", "summary", "help"],
+    permission: "read",
+    requiresApproval: false,
+    run: async (args) => {
+      const prompt = String(args.prompt ?? args.query ?? "").trim();
+      if (!prompt) throw new Error("Missing prompt for ai.answer");
+      return aiChat([
+        {
+          role: "system",
+          content: "STAR assistant. Reply in 1-2 concise sentences.",
+        },
+        { role: "user", content: prompt },
+      ]);
     },
   },
 ];
@@ -439,6 +817,12 @@ function planSingleClause(clause: string, idx: number): TaskStep | null {
   if (portMatch) {
     return { id, tool: "net.port_check", args: { port: Number(portMatch[1]) } };
   }
+  const wxMatch1 = clause.trim().match(/(?:get|check|show|what(?:'s| is))?\s*(?:live\s+)?weather\s+(?:of|in|for|at)\s+([a-z\s.-]+)$/i);
+  const wxMatch2 = clause.trim().match(/^(?:get|check|show)?\s*([a-z][a-z\s.-]{1,40}?)\s+(?:live\s+)?weather$/i);
+  const wxCity = (wxMatch1?.[1] || wxMatch2?.[1] || "").trim();
+  if (wxCity && !/^(the|my|live|current)$/i.test(wxCity)) {
+    return { id, tool: "net.weather", args: { city: wxCity } };
+  }
   const httpMatch = clause.trim().match(/^(?:fetch|get|call|request|curl)\s+(https?:\/\/\S+|[a-z0-9.-]+\.[a-z]{2,}(?:\/\S*)?)$/i);
   if (httpMatch) {
     return { id, tool: "net.http_get", args: { url: httpMatch[1].trim() } };
@@ -456,6 +840,18 @@ function planSingleClause(clause: string, idx: number): TaskStep | null {
   }
   if (/^read\s+(?:result|output|table|data)/.test(low)) {
     return { id, tool: "ui.read_result", args: {}, ...(idx > 0 ? { dependsOn: [`step_${idx}`] } : {}) };
+  }
+  if (/^(?:what(?:'s| is| are)\s+(?:there|here|on screen|in this|available)|show\s+(?:options|tabs|buttons)|list\s+(?:options|tabs|buttons))\??$/.test(low)) {
+    return { id, tool: "ui.inspect_screen", args: {} };
+  }
+  if (/\b(?:get|extract|show|list|download)\s+(?:all\s+)?(?:images?|photos?|pictures?)\b/.test(low)) {
+    return { id, tool: "page.extract_images", args: {} };
+  }
+  if (/\b(?:get|extract|show|list)\s+(?:all\s+)?table(?:\s+data|s)?\b/.test(low)) {
+    return { id, tool: "page.extract_tables", args: {} };
+  }
+  if (/\b(?:get|extract|show|list|capture)\s+(?:all\s+)?apis?\b/.test(low)) {
+    return { id, tool: "page.extract_apis", args: {} };
   }
   const flowMatch = low.match(/^run\s+(?:browser\s+)?flow\s+(.+)$/);
   if (flowMatch) {
@@ -488,6 +884,27 @@ function planSingleClause(clause: string, idx: number): TaskStep | null {
 export async function planTask(rawInput: string, starMode: StarMode = "auto"): Promise<TaskPlan> {
   const text = rawInput.trim().replace(/^(?:hey\s+star|ok\s+star|star)[,:\s]+/i, "").trim();
   const taskId = `task-${Date.now()}`;
+  const recent = getRecentActions();
+
+  // Context-aware follow-ups using the last 1-2 actions (works offline & online)
+  if (recent.length > 0 && /^(?:repeat|again|do that again|retry|run again|check again)$/i.test(text)) {
+    const last = recent[0];
+    return {
+      taskId,
+      task: `repeat:${last.tool}`,
+      mode: "offline",
+      steps: [{ id: "step_1", tool: last.tool, args: last.args }],
+    };
+  }
+  const followUpCity = text.match(/^(?:what about|how about|and in|and)\s+([a-z][a-z\s.-]{1,35})\??$/i);
+  if (followUpCity && recent[0]?.tool === "net.weather") {
+    return {
+      taskId,
+      task: "net.weather",
+      mode: "offline",
+      steps: [{ id: "step_1", tool: "net.weather", args: { city: followUpCity[1].trim() } }],
+    };
+  }
 
   // Offline saved workflows ("run workflow <name>")
   const wfMatch = text.match(/^run\s+workflow\s+(.+)$/i);
@@ -498,8 +915,8 @@ export async function planTask(rawInput: string, starMode: StarMode = "auto"): P
     return { taskId, task: `workflow:${wf.name}`, mode: "offline", steps: wf.steps };
   }
 
-  // Multi-clause offline deterministic planner (splits on 'and', 'then', ',')
-  const clauses = text.split(/\s+(?:and|then)\s+|,\s*/i).map((c) => c.trim()).filter(Boolean);
+  // Multi-clause offline deterministic planner (quote-safe split on 'and', 'then', ',')
+  const clauses = splitClausesSafe(text);
   if (clauses.length > 0) {
     const planned = clauses.map((c, i) => planSingleClause(c, i));
     if (planned.every((s) => s !== null)) {
@@ -518,26 +935,39 @@ export async function planTask(rawInput: string, starMode: StarMode = "auto"): P
     );
   }
 
-  // AI Planner fallback with 2-stage candidate selection
-  const { executable, uiTools } = selectCandidateTools(text, 8);
-  const execDesc = executable.map((e) => `${e.id}: ${e.description}`).join("\n");
-  const uiDesc = uiTools.map((u) => `${u.id} (${u.name})`).join(", ");
+  // Token-optimized AI planner fallback: only top 5 candidates, compact IDs
+  const { executable, uiTools } = selectCandidateTools(text, 5);
+  const execDesc = executable.map((e) => e.id).join(", ");
+  const uiDesc = uiTools.map((u) => u.id).join(", ");
+  const recentCtx = recent.length > 0
+    ? `\nPrev:${recent.map((r) => `${r.tool}(${JSON.stringify(r.args)})`).join(";")}`
+    : "";
 
   const reply = await aiChat([
     {
       role: "system",
-      content: `You are DevHelper's structured Task Planner. Return ONLY JSON: {"task":"...","steps":[{"id":"step_1","tool":"...","args":{}}]}.\nExecutable tools:\n${execDesc}\nUI tools for ui.open_tool / ui.split_tool: ${uiDesc}`,
+      content: `Return JSON only: {"task":"t","steps":[{"id":"s1","tool":"...","args":{}}]}. Tools:${execDesc}. UI:${uiDesc}. Use ai.answer({"prompt":"..."}) if no tool fits.${recentCtx}`,
     },
     { role: "user", content: text },
   ]);
 
   const jsonMatch = reply.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) throw new Error("AI planner did not return a valid JSON plan.");
+  if (!jsonMatch) {
+    return {
+      taskId,
+      task: "ai_answer",
+      mode: "ai",
+      steps: [{ id: "step_1", tool: "ai.answer", args: { prompt: text } }],
+    };
+  }
   const parsed = JSON.parse(jsonMatch[0]) as { task?: string; steps?: TaskStep[] };
   const rawSteps = Array.isArray(parsed.steps) ? parsed.steps.slice(0, 6) : [];
+  const wantsToolList = /\b(?:which|what|find|recommend|suggest)\s+(?:devhelper\s+)?tools?\b/i.test(text);
   const validSteps = rawSteps.map((s, i) => {
     if ((s.tool === "ui.open_tool" || s.tool === "ui.split_tool") && (!s.args?.toolId || !TOOLS.some((t) => t.id === String(s.args.toolId)))) {
-      return { id: s.id || `step_${i + 1}`, tool: "tools.recommend", args: { query: text } };
+      return wantsToolList
+        ? { id: s.id || `step_${i + 1}`, tool: "tools.recommend", args: { query: text } }
+        : { id: s.id || `step_${i + 1}`, tool: "ai.answer", args: { prompt: text } };
     }
     return s;
   });
@@ -545,20 +975,41 @@ export async function planTask(rawInput: string, starMode: StarMode = "auto"): P
     taskId,
     task: parsed.task || "ai_task",
     mode: "ai",
-    steps: validSteps.length > 0 ? validSteps : [{ id: "step_1", tool: "tools.recommend", args: { query: text } }],
+    steps: validSteps.length > 0 ? validSteps : [{ id: "step_1", tool: "ai.answer", args: { prompt: text } }],
   };
 }
 
 export async function executeTaskPlan(
   plan: TaskPlan,
-  opts?: { approved?: boolean; onStep?: (res: StepExecutionResult) => void },
+  opts?: {
+    approved?: boolean;
+    signal?: AbortSignal;
+    onStep?: (res: StepExecutionResult) => void;
+    onStatus?: (status: AgentTaskStatus) => void;
+  },
 ): Promise<StepExecutionResult[]> {
   const agentMode = usePlatformStore.getState().agentMode;
   const logAudit = usePlatformStore.getState().logAudit;
   const results = new Map<string, StepExecutionResult>();
   const out: StepExecutionResult[] = [];
+  opts?.onStatus?.("running");
 
   for (const step of plan.steps) {
+    if (opts?.signal?.aborted) {
+      const cancelled: StepExecutionResult = {
+        stepId: step.id,
+        toolId: step.tool,
+        ok: false,
+        output: null,
+        detail: "Cancelled by user.",
+        durationMs: 0,
+        verification: { status: "failed", checks: [{ name: "not_cancelled", passed: false }] },
+      };
+      out.push(cancelled);
+      opts?.onStep?.(cancelled);
+      opts?.onStatus?.("cancelled");
+      return out;
+    }
     if (step.dependsOn?.some((dep) => !results.get(dep)?.ok)) {
       const skipped: StepExecutionResult = {
         stepId: step.id,
@@ -612,17 +1063,22 @@ export async function executeTaskPlan(
       }
 
       const output = await tool.run(step.args);
+      opts?.onStatus?.("verifying");
+      const verification = verifyStepResult(tool.id, step.args, output, true);
       const res: StepExecutionResult = {
         stepId: step.id,
         toolId: tool.id,
+        args: step.args,
         ok: true,
         output,
         detail: typeof output === "string" ? output : JSON.stringify(output),
         durationMs: Date.now() - startedAt,
+        verification,
       };
       results.set(step.id, res);
       out.push(res);
       opts?.onStep?.(res);
+      recordRecentAction({ input: plan.task, tool: tool.id, args: step.args, at: Date.now() });
 
       logAudit({
         source: "AgentEngine",
@@ -651,6 +1107,7 @@ export async function executeTaskPlan(
       const fail: StepExecutionResult = {
         stepId: step.id,
         toolId: tool.id,
+        args: step.args,
         ok: false,
         output: null,
         detail: msg,
@@ -660,10 +1117,12 @@ export async function executeTaskPlan(
       out.push(fail);
       opts?.onStep?.(fail);
       logAudit({ source: "AgentEngine", action: tool.id, details: msg, status: "blocked" });
-      break;
+      opts?.onStatus?.(/approval required|explicit.*approval/i.test(msg) ? "awaiting_approval" : "failed");
+      return out;
     }
   }
 
+  opts?.onStatus?.(out.every((r) => r.ok) ? "completed" : "failed");
   return out;
 }
 
@@ -707,6 +1166,17 @@ export function suggestNextActions(_plan: TaskPlan, results: StepExecutionResult
         cmd: `open ${t.name || t.id}`,
       }));
     }
+    case "page.extract_apis":
+      return [
+        { label: "Open API Tester", cmd: "open api tester" },
+        { label: "Open Browser Automation", cmd: "open browser automation" },
+      ];
+    case "page.extract_images":
+    case "page.extract_tables":
+      return [
+        { label: "Open Browser Automation", cmd: "open browser automation" },
+        { label: "Open CSV / Excel Studio", cmd: "open markdown excel" },
+      ];
     default:
       return [
         { label: "Read Result", cmd: "read result" },
